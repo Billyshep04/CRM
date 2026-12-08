@@ -72,7 +72,7 @@ class SeoReportPdfService
             'summary' => trim((string) ($data['summary'] ?? '')),
             'preparedBy' => [
                 'name' => trim((string) ($prepared['name'] ?? '')) ?: 'Billy Sheppard',
-                'phone' => trim((string) ($prepared['phone'] ?? '')) ?: '07979 971328',
+                'phone' => trim((string) ($prepared['phone'] ?? '')) ?: '01271 442096',
                 'email' => trim((string) ($prepared['email'] ?? '')) ?: 'info@web-stamp.co.uk',
             ],
 

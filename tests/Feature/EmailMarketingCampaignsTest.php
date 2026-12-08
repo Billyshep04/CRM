@@ -89,7 +89,7 @@ class EmailMarketingCampaignsTest extends TestCase
         $this->assertStringContainsString('Page two is invisible', $text);
         $this->assertStringContainsString('WebStamp (https://web-stamp.co.uk/?utm_source=email&utm_medium=newsletter&utm_campaign=seo-audit)', $text);
         $this->assertStringContainsString('Local SEO & Maps', $text);
-        $this->assertStringContainsString('or call 07979 971328', $text);
+        $this->assertStringContainsString('or call 01271 442096', $text);
         $this->assertStringNotContainsString('GET A FREE SEO AUDIT', $text, 'Outlook-only VML must not appear');
         $this->assertStringNotContainsString('keeping you off page one', $text, 'Hidden preheader must not appear');
         $this->assertStringNotContainsString('-webkit-text-size-adjust', $text);
