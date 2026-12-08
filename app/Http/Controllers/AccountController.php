@@ -43,10 +43,15 @@ class AccountController extends Controller
 
         DB::transaction(function () use ($user, $customerProfiles, $validated): void {
             if ($user) {
-                $user->update([
+                $userUpdates = [
                     'name' => $validated['name'],
                     'email' => $validated['email'],
-                ]);
+                ];
+                if (array_key_exists('phone', $validated)) {
+                    $phone = trim((string) $validated['phone']);
+                    $userUpdates['phone'] = $phone !== '' ? $phone : null;
+                }
+                $user->update($userUpdates);
             }
 
             if ($customerProfiles->isNotEmpty()) {
