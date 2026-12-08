@@ -2489,6 +2489,11 @@
                                     <span>Email</span>
                                     <input type="email" name="email" id="profile-email" required>
                                 </label>
+                                <label class="field">
+                                    <span>Phone</span>
+                                    <input type="tel" name="phone" id="profile-phone" maxlength="50" autocomplete="tel" placeholder="01271 442096">
+                                    <small class="form-hint">Used as the “prepared by” phone number on new SEO and social reports.</small>
+                                </label>
                                 <div id="profile-form-status" class="form-hint"></div>
                                 <button type="submit" class="btn btn-primary">Save profile</button>
                             </form></div>

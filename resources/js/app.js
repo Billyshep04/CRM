@@ -192,6 +192,7 @@ const dom = {
     profileFormStatus: document.getElementById('profile-form-status'),
     profileName: document.getElementById('profile-name'),
     profileEmail: document.getElementById('profile-email'),
+    profilePhone: document.getElementById('profile-phone'),
     passwordForm: document.getElementById('password-form'),
     passwordFormStatus: document.getElementById('password-form-status'),
     portalDownloadLatest: document.getElementById('portal-download-latest'),
@@ -838,6 +839,7 @@ function populateProfileForm(user) {
     if (!dom.profileForm || !user) return;
     if (dom.profileName) dom.profileName.value = user.name || '';
     if (dom.profileEmail) dom.profileEmail.value = user.email || '';
+    if (dom.profilePhone) dom.profilePhone.value = user.phone || '';
     setFormStatus(dom.profileFormStatus, '');
 }
 
@@ -3174,6 +3176,7 @@ async function handleProfileSubmit(event) {
     const payload = {
         name: String(formData.get('name') || '').trim(),
         email: String(formData.get('email') || '').trim(),
+        phone: String(formData.get('phone') || '').trim(),
     };
 
     if (!payload.name || !payload.email) {
@@ -7237,6 +7240,11 @@ const seoReportRows = {
     work_items: { count: 6, columns: '0.6fr 1.3fr 1.8fr', fields: [['category', 'Tag', 'text', 14, 'Content'], ['title', 'What we did', 'text', 80], ['detail', 'Detail', 'text', 140]] },
 };
 
+/** The "prepared by" phone on a new report: the phone number on your profile (Admin → Profile), or the office number. */
+function reportPhone() {
+    return String(state.user?.phone || '').trim() || '01271 442096';
+}
+
 const seoReportDefaults = {
     campaign_length: 12,
     prepared_by: { name: 'Billy Sheppard', phone: '01271 442096', email: 'info@web-stamp.co.uk' },
@@ -7387,7 +7395,7 @@ function fillSeoReportForm(report = null) {
 
     const today = new Date();
     const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const data = report?.data || seoReportDefaults;
+    const data = report?.data || { ...seoReportDefaults, prepared_by: { ...seoReportDefaults.prepared_by, phone: reportPhone() } };
 
     form.querySelector('select[name="customer_id"]').value = report?.customer_id || '';
     form.querySelector('input[name="website_domain"]').value = report?.website_domain || '';
@@ -7955,7 +7963,7 @@ function fillSocialReportForm(report = null) {
 
     const today = new Date();
     const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const data = report?.data || { ...socialReportDefaults, platforms: socialPlatformDefaults() };
+    const data = report?.data || { ...socialReportDefaults, prepared_by: { ...socialReportDefaults.prepared_by, phone: reportPhone() }, platforms: socialPlatformDefaults() };
 
     form.querySelector('select[name="customer_id"]').value = report?.customer_id || '';
     form.querySelector('input[name="report_month"]').value = (report?.report_month || '').slice(0, 7)
