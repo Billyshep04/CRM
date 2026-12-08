@@ -7239,7 +7239,7 @@ const seoReportRows = {
 
 const seoReportDefaults = {
     campaign_length: 12,
-    prepared_by: { name: 'Billy Sheppard', phone: '07979 971328', email: 'info@web-stamp.co.uk' },
+    prepared_by: { name: 'Billy Sheppard', phone: '01271 442096', email: 'info@web-stamp.co.uk' },
 };
 
 function seoInput(path, { type = 'text', step = null, maxlength = null, placeholder = '', label = '' } = {}) {
@@ -7781,7 +7781,7 @@ const socialPlatforms = [
 ];
 
 const socialReportDefaults = {
-    prepared_by: { phone: '07979 971328', email: 'info@web-stamp.co.uk' },
+    prepared_by: { phone: '01271 442096', email: 'info@web-stamp.co.uk' },
 };
 
 function socialPlatformDefaults() {

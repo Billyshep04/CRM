@@ -78,7 +78,7 @@ class SocialReportPdfService
             'contactName' => trim((string) ($data['contact_name'] ?? '')),
             'contactEmail' => trim((string) ($data['contact_email'] ?? '')),
             'summary' => trim((string) ($data['summary'] ?? '')),
-            'phone' => trim((string) ($prepared['phone'] ?? '')) ?: '07979 971328',
+            'phone' => trim((string) ($prepared['phone'] ?? '')) ?: '01271 442096',
             'email' => trim((string) ($prepared['email'] ?? '')) ?: 'info@web-stamp.co.uk',
             'platformNames' => array_map(fn (string $key): string => SocialReport::PLATFORMS[$key]['name'], $channels),
             'overviewSubtitle' => $this->overviewSubtitle($pages, $periodLabel, $previousMonth->format('F Y')),
