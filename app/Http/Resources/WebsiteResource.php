@@ -24,13 +24,13 @@ class WebsiteResource extends JsonResource
         $launchIssues = [];
         if ($this->environment !== 'development') $launchIssues[] = 'This is already a live website.';
         if (! $this->resource->hasVerifiedHostingConnection()) $launchIssues[] = 'A current Krystal hosting connection is required.';
-        if ($this->environment === 'development' && ! $this->hostingAccount?->automation_password_encrypted) $launchIssues[] = 'Automation access is not retained for this account.';
+        if ($this->environment === 'development' && ! $this->resource->isCustomCode() && ! $this->hostingAccount?->automation_password_encrypted) $launchIssues[] = 'Automation access is not retained for this account.';
         $wordpressLogin = $this->resource->relationLoaded('wordpressCredential')
             ? $this->wordpressLoginState($this->wordpressCredential)
             : null;
         return [
             'id' => $this->id, 'customer_id' => $this->customer_id, 'hosting_server_id' => $this->hosting_server_id, 'hosting_account_id' => $this->hosting_account_id, 'subscription_id' => $this->subscription_id,
-            'name' => $this->name, 'domain' => $this->domain, 'development_domain' => $this->development_domain, 'production_domain' => $this->production_domain, 'current_domain' => $this->current_domain ?: $this->domain, 'went_live_at' => $this->went_live_at, 'login_url' => $this->login_url, 'environment' => $this->environment,
+            'name' => $this->name, 'domain' => $this->domain, 'development_domain' => $this->development_domain, 'production_domain' => $this->production_domain, 'current_domain' => $this->current_domain ?: $this->domain, 'went_live_at' => $this->went_live_at, 'login_url' => $this->login_url, 'environment' => $this->environment, 'platform' => $this->platform ?: ($this->wordpress_enabled ? 'wordpress' : null), 'uses_site_agent' => $this->resource->usesSiteAgent(),
             'google_analytics_property_id' => $this->google_analytics_property_id, 'google_analytics_dashboard_url' => $this->google_analytics_dashboard_url,
             'analytics' => [
                 'enabled' => (bool) $this->google_analytics_enabled,

@@ -43,7 +43,13 @@ class WebsiteStatusSnapshot
         $performanceScore = $performanceStale ? null : $performance?->performance_score;
         $responseTime = $availabilityStale ? null : $availability?->response_time_ms;
 
+        $cms = $website->isCustomCode() && ! $wordpressStale ? data_get($wordpress?->metrics, 'cms') : null;
+        $cmsIssues = collect(is_array($cms) ? ($cms['issues'] ?? []) : []);
+        $cmsCritical = $cmsIssues->where('level', 'critical')->count();
+        $cmsWarnings = $cmsIssues->where('level', 'warning')->count();
+
         $overall = $this->overall($website, $availabilityStatus, $sslStatus, $updates, $backupStatus, $backup?->last_successful_backup_at, $performanceScore);
+        if ($overall === 'healthy' && $cmsCritical > 0) $overall = 'attention';
 
         return [
             'overall_status' => $overall,
@@ -86,7 +92,17 @@ class WebsiteStatusSnapshot
                 'checked_at' => $performanceAt,
                 'stale' => $performanceStale,
             ],
-            'maintenance' => [
+            'maintenance' => $website->isCustomCode() ? [
+                'status' => ! is_array($cms) ? 'unknown' : ($cmsCritical ? 'attention' : ($cmsWarnings ? 'setup' : 'current')),
+                'label' => ! is_array($cms) ? 'Status temporarily unavailable' : ($cmsCritical ? 'Attention required' : ($cmsWarnings ? 'Setup incomplete' : 'All set')),
+                'platform' => 'custom',
+                'cms_version' => $cms['cms_version'] ?? null,
+                'php_version' => $cms['php_version'] ?? ($wordpressStale ? null : $wordpress?->php_version),
+                'issue_count' => is_array($cms) ? $cmsCritical + $cmsWarnings : null,
+                'site_health_status' => $wordpressStale ? null : $wordpress?->site_health_status,
+                'checked_at' => $wordpressAt,
+                'stale' => $wordpressStale,
+            ] : [
                 'status' => $wordpressStale ? 'unknown' : ($updates > 0 ? ($website->management_enabled ? 'scheduled' : 'attention') : 'current'),
                 'label' => $wordpressStale ? 'Status temporarily unavailable' : ($updates > 0 ? ($website->management_enabled ? 'Maintenance scheduled' : 'Attention required') : 'Up to date'),
                 'plugin_count' => $wordpressStale ? null : $wordpress?->plugin_count,
@@ -99,10 +115,26 @@ class WebsiteStatusSnapshot
                 'checked_at' => $wordpressAt,
                 'stale' => $wordpressStale,
             ],
+            'site' => $website->isCustomCode() ? [
+                'platform' => 'custom',
+                'connected' => is_array($cms),
+                'checked_at' => $wordpressAt,
+                'stale' => $wordpressStale,
+                'cms_version' => $cms['cms_version'] ?? null,
+                'php_version' => $cms['php_version'] ?? null,
+                'environment' => $cms['environment'] ?? null,
+                'indexable' => $cms['indexable'] ?? null,
+                'tracking_active' => $cms['tracking_active'] ?? null,
+                'storage' => $cms['storage'] ?? null,
+                'content' => $cms['content'] ?? null,
+                'leads' => $cms['leads'] ?? null,
+                'setup' => $cms['setup'] ?? null,
+                'issues' => $cmsIssues->values()->all(),
+            ] : null,
             'diagnostics' => [
                 'external_monitoring' => $this->diagnostic($availabilityAt, $availabilityStale, $availability ? 'connected' : 'pending'),
                 'ssl' => $this->diagnostic($sslAt, $sslStale, $ssl ? $sslStatus : 'pending'),
-                'wordpress_agent' => $this->diagnostic($wordpressAt, $wordpressStale, $wordpress ? 'connected' : ($website->wordpress_enabled ? 'not_connected' : 'not_required')),
+                'wordpress_agent' => $this->diagnostic($wordpressAt, $wordpressStale, $wordpress ? 'connected' : ($website->usesSiteAgent() ? 'not_connected' : 'not_required')),
                 'hosting' => $this->diagnostic($hostingAt, $hostingStale, $website->hosting_enabled ? ($hostingAt ? 'connected' : 'pending') : 'external'),
                 'performance' => $this->diagnostic($performanceAt, $performanceStale, $performanceScore !== null ? 'connected' : 'not_configured'),
                 'backups' => $this->diagnostic($backupAt, $backupStale, $backup ? $backupStatus : 'unavailable'),

@@ -58,7 +58,7 @@ class WebsiteProvisioningController extends Controller
             'domain' => ['nullable', 'required_if:environment,production', 'string', 'max:253', 'regex:/^(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/i'],
             'environment' => ['required', Rule::in(['production', 'development', 'staging'])],
             'hosting_server_id' => ['required', 'exists:hosting_servers,id'], 'hosting_package_id' => ['required', 'exists:hosting_packages,id'],
-            'wordpress_profile_id' => ['nullable', 'exists:wordpress_profiles,id'], 'website_type' => ['required', Rule::in(['wordpress', 'blank'])],
+            'wordpress_profile_id' => ['nullable', 'exists:wordpress_profiles,id'], 'website_type' => ['required', Rule::in(['wordpress', 'blank', 'custom'])],
             'options' => ['sometimes', 'array'], 'options.site_title' => ['nullable', 'string', 'max:200'],
             'options.admin_username' => ['nullable', 'string', 'min:4', 'max:60', 'regex:/^[a-zA-Z0-9_.-]+$/', 'not_in:admin,administrator'],
             'options.admin_email' => ['nullable', 'email:rfc', 'max:255'], 'options.discourage_search_engines' => ['nullable', 'boolean'],
@@ -107,12 +107,16 @@ class WebsiteProvisioningController extends Controller
 
             $token = Str::random(64);
             $isDevelopment = $data['environment'] === 'development';
-            $website = Website::create(['customer_id' => $data['customer_id'], 'hosting_server_id' => $data['hosting_server_id'], 'name' => $data['name'], 'domain' => $data['domain'], 'development_domain' => $isDevelopment ? $data['domain'] : null, 'production_domain' => $isDevelopment ? null : $data['domain'], 'current_domain' => $data['domain'], 'login_url' => 'https://'.$data['domain'].'/wp-admin/', 'environment' => $data['environment'], 'wordpress_enabled' => $data['website_type'] === 'wordpress', 'management_enabled' => true, 'hosting_enabled' => true, 'provisioning_status' => 'pending', 'status' => 'unknown', 'portal_visibility' => Website::defaultPortalVisibility(), 'agent_token_hash' => hash('sha256', $token), 'agent_token_encrypted' => $token]);
+            $platform = match ($data['website_type']) { 'wordpress' => Website::PLATFORM_WORDPRESS, 'custom' => Website::PLATFORM_CUSTOM, default => null };
+            $adminPath = match ($data['website_type']) { 'wordpress' => '/wp-admin/', 'custom' => '/ws-admin/', default => '/' };
+            $website = Website::create(['platform' => $platform, 'customer_id' => $data['customer_id'], 'hosting_server_id' => $data['hosting_server_id'], 'name' => $data['name'], 'domain' => $data['domain'], 'development_domain' => $isDevelopment ? $data['domain'] : null, 'production_domain' => $isDevelopment ? null : $data['domain'], 'current_domain' => $data['domain'], 'login_url' => 'https://'.$data['domain'].$adminPath, 'environment' => $data['environment'], 'wordpress_enabled' => $data['website_type'] === 'wordpress', 'management_enabled' => true, 'hosting_enabled' => true, 'provisioning_status' => 'pending', 'status' => 'unknown', 'portal_visibility' => Website::defaultPortalVisibility(), 'agent_token_hash' => hash('sha256', $token), 'agent_token_encrypted' => $token]);
             $run = WebsiteProvisioningRun::create(['public_id' => (string) Str::uuid(), 'website_id' => $website->id, 'hosting_server_id' => $data['hosting_server_id'], 'hosting_package_id' => $data['hosting_package_id'], 'wordpress_profile_id' => $data['wordpress_profile_id'] ?? null, 'initiated_by_user_id' => $request->user()->id, 'idempotency_key' => $data['idempotency_key'], 'domain' => $data['domain'], 'mode' => config('hosting.provisioning_mode', 'mock'), 'website_type' => $data['website_type'], 'options' => $data['options'] ?? []]);
             $steps = ['validate_prerequisites', 'create_cpanel_account', 'wait_for_cpanel'];
             if ($data['website_type'] === 'wordpress') $steps = [...$steps, 'connect_ssh', 'download_wordpress', 'create_database', 'create_database_user', 'grant_database_privileges', 'create_wp_config', 'install_wordpress', 'configure_wordpress', 'verify_wordpress'];
+            if ($data['website_type'] === 'custom') $steps[] = 'write_site_config';
             $steps = [...$steps, 'check_dns', 'check_ssl'];
             if ($data['website_type'] === 'wordpress') $steps = [...$steps, 'install_agent', 'enable_monitoring'];
+            if ($data['website_type'] === 'custom') $steps[] = 'enable_monitoring';
             $steps[] = 'run_initial_health_check';
             foreach ($steps as $step) $run->steps()->create(['step' => $step]);
             return $run;

@@ -40,7 +40,26 @@ class WebsiteMonitor
 
         $agentReached = false;
         $agentAttempted = false;
-        if (in_array($type, ['full', 'manual'], true) && $website->wordpress_enabled && $website->agent_token_encrypted) {
+        $warnings = [];
+        if (in_array($type, ['full', 'manual'], true) && $website->isCustomCode() && $website->agent_token_encrypted) {
+            $agentAttempted = true;
+            try {
+                $agent = $this->client->fetchJson($this->publicUrl($website).'/ws-agent', $website->agent_token_encrypted);
+                if (($agent['platform'] ?? null) !== 'webstamp-cms') {
+                    throw new \RuntimeException('The website status endpoint did not identify itself as the Web Stamp CMS.');
+                }
+                $cms = $this->customSiteMetrics($agent);
+                $agentReached = true;
+                if (is_string($agent['php_version'] ?? null)) $metrics['php_version'] = mb_substr($agent['php_version'], 0, 50);
+                $metrics['site_health_status'] = collect($cms['issues'])->contains('level', 'critical') ? 'critical' : (collect($cms['issues'])->contains('level', 'warning') ? 'attention' : 'good');
+                $detailMetrics['agent_endpoint'] = 'ws-agent';
+                $detailMetrics['cms'] = $cms;
+                $warnings = collect($cms['issues'])->whereIn('level', ['critical', 'warning'])->pluck('message')->values()->all();
+            } catch (Throwable) {
+                $errors[] = 'Website status endpoint is unavailable.';
+            }
+        }
+        if (in_array($type, ['full', 'manual'], true) && $website->wordpress_enabled && ! $website->isCustomCode() && $website->agent_token_encrypted) {
             $agentAttempted = true;
             foreach ([$this->publicUrl($website).'/wp-json/webstamp/v1/status', $this->publicUrl($website).'/?rest_route=/webstamp/v1/status'] as $index => $agentUrl) {
                 try {
@@ -82,7 +101,7 @@ class WebsiteMonitor
             'wordpress_checked_at' => $agentReached ? $now : null,
             'backup_checked_at' => $agentReached && (array_key_exists('backup_status', $metrics) || array_key_exists('last_successful_backup_at', $metrics)) ? $now : null,
             'performance_checked_at' => null,
-            'hosting_synced_at' => $hostingSynced ? $now : null, 'overall_status' => 'unknown', 'warnings' => [], 'errors' => $errors, 'metrics' => $detailMetrics,
+            'hosting_synced_at' => $hostingSynced ? $now : null, 'overall_status' => 'unknown', 'warnings' => $warnings, 'errors' => $errors, 'metrics' => $detailMetrics,
         ]);
         $agentState = $agentReached
             ? ['agent_last_seen_at' => $now, 'agent_last_failed_at' => null, 'monitoring_enabled' => true]
@@ -94,8 +113,60 @@ class WebsiteMonitor
         $this->incidents->sync($website, 'website_offline', $availability === 'offline', 'critical', 'Website offline', 'Repeated external monitoring checks could not reach the website.');
         $this->incidents->sync($website, 'ssl_problem', in_array($ssl['status'] ?? null, ['invalid', 'expired'], true), 'critical', 'SSL problem', 'The public HTTPS certificate needs attention.');
         $updates = (($metrics['plugin_updates'] ?? 0) + ($metrics['theme_updates'] ?? 0) + (int) ($detailMetrics['core_updates'] ?? 0)) > 0;
-        if ($agentReached) $this->incidents->sync($website, 'updates_available', $updates, 'warning', 'Updates available', 'WordPress plugins, themes or core need maintenance.');
+        if ($agentReached && ! $website->isCustomCode()) $this->incidents->sync($website, 'updates_available', $updates, 'warning', 'Updates available', 'WordPress plugins, themes or core need maintenance.');
+        if ($agentReached && $website->isCustomCode()) {
+            $critical = collect(data_get($detailMetrics, 'cms.issues', []))->where('level', 'critical')->pluck('message')->implode(' ');
+            $this->incidents->sync($website, 'site_setup_problem', $critical !== '', 'warning', 'Website setup problem', $critical ?: 'The website reported a setup problem.');
+        }
         return $check->fresh();
+    }
+
+    /**
+     * Keeps only the expected, non-personal fields from a Web Stamp CMS /ws-agent response (counts, dates and yes/no checks).
+     */
+    private function customSiteMetrics(array $agent): array
+    {
+        $int = fn ($value) => is_numeric($value) ? max(0, (int) $value) : null;
+        $date = fn ($value) => is_string($value) && strtotime($value) ? \Carbon\Carbon::parse($value)->toIso8601String() : null;
+        $text = fn ($value, int $max = 100) => is_string($value) ? mb_substr(trim(strip_tags($value)), 0, $max) : null;
+        $setupKeys = ['analytics_tracking', 'analytics_stats', 'search_console', 'smtp_email', 'quote_email', 'privacy_policy', 'backups', 'admin_account'];
+
+        return [
+            'cms_version' => $text($agent['cms_version'] ?? null, 30),
+            'agent_version' => $text($agent['agent_version'] ?? null, 30),
+            'php_version' => $text($agent['php_version'] ?? null, 50),
+            'site_url' => $text($agent['site_url'] ?? null, 255),
+            'environment' => in_array($agent['environment'] ?? null, ['live', 'staging'], true) ? $agent['environment'] : null,
+            'indexable' => isset($agent['indexable']) ? (bool) $agent['indexable'] : null,
+            'tracking_active' => isset($agent['tracking_active']) ? (bool) $agent['tracking_active'] : null,
+            'storage' => [
+                'data_bytes' => $int(data_get($agent, 'storage.data_bytes')),
+                'uploads_bytes' => $int(data_get($agent, 'storage.uploads_bytes')),
+                'disk_free_bytes' => $int(data_get($agent, 'storage.disk_free_bytes')),
+            ],
+            'content' => [
+                'published_pages' => $int(data_get($agent, 'content.published_pages')),
+                'last_edited_at' => $date(data_get($agent, 'content.last_edited_at')),
+                'last_backup_at' => $date(data_get($agent, 'content.last_backup_at')),
+            ],
+            'leads' => [
+                'total' => $int(data_get($agent, 'leads.total')),
+                'last_7_days' => $int(data_get($agent, 'leads.last_7_days')),
+                'last_30_days' => $int(data_get($agent, 'leads.last_30_days')),
+                'unread' => $int(data_get($agent, 'leads.unread')),
+                'email_failures_30_days' => $int(data_get($agent, 'leads.email_failures_30_days')),
+                'last_received_at' => $date(data_get($agent, 'leads.last_received_at')),
+            ],
+            'setup' => collect($setupKeys)->mapWithKeys(fn ($key) => [$key => (bool) data_get($agent, "setup.{$key}", false)])->all(),
+            'issues' => collect(is_array($agent['issues'] ?? null) ? $agent['issues'] : [])
+                ->filter(fn ($issue) => is_array($issue) && is_string($issue['message'] ?? null))
+                ->take(20)
+                ->map(fn ($issue) => [
+                    'key' => $text($issue['key'] ?? 'issue', 60),
+                    'level' => in_array($issue['level'] ?? null, ['critical', 'warning', 'info'], true) ? $issue['level'] : 'info',
+                    'message' => $text($issue['message'], 300),
+                ])->values()->all(),
+        ];
     }
 
     private function storeHostingMetrics(Website $website, array $hostingMetrics): void

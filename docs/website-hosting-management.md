@@ -75,6 +75,16 @@ Profiles are configuration records, not hard-coded provisioning branches. The in
 - Require an admin confirmation and monitor the first run step by step.
 - Keep automatic account termination unimplemented.
 
+## Custom code websites (Web Stamp CMS)
+
+Choose **Custom code (Web Stamp CMS)** as the website type when creating a website. The CRM creates the cPanel account (no shell access needed), writes `public_html/ws-config.php`, and checks DNS and SSL. Then you upload the site files. The config file tells the site its address, puts development copies in test mode (hidden from Google, tracking paused) and holds the hash of the CRM token. It is written with cPanel UAPI `Fileman::save_file_content` over the WHM token, so no SSH is involved.
+
+Monitoring reads `GET https://<domain>/ws-agent` during full and manual checks (see `site-agents/webstamp-cms/`). It stores health, lead counts and setup checks in `website_health_checks.metrics.cms`. A critical issue reported by the site (for example a live site hidden from search engines) opens a `site_setup_problem` incident.
+
+Go Live works the same way as for WordPress websites (addon domain, DNS, AutoSSL), except that the WordPress migration step is replaced by `configure_site`. That step rewrites `ws-config.php` with the live address and lists the development host in `redirect_hosts`, so the site itself redirects old-address visitors. Preflight refuses to launch until the development homepage loads.
+
+For an existing custom site, set **Website platform** to *Custom code* when editing it, then choose **Connect monitoring**. If the site is on verified Krystal hosting, the CRM writes `ws-config.php` itself. Otherwise it shows the file to upload.
+
 ## Operational handover
 
 Production requires a queue worker and Laravel scheduler, a valid `APP_KEY`, and HTTPS. Configure thresholds through `WEBSITE_SSL_WARNING_DAYS`, `WEBSITE_BACKUP_WARNING_HOURS`, `WEBSITE_AGENT_STALE_HOURS`, and `WEBSITE_FAILURE_THRESHOLD`. Never place hosting or WordPress tokens in source control.
