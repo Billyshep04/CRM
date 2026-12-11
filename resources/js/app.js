@@ -219,6 +219,8 @@ const dom = {
     websiteAgentTokenPanel: document.getElementById('website-agent-token-panel'),
     websiteAgentTokenSite: document.getElementById('website-agent-token-site'),
     websiteAgentTokenValue: document.getElementById('website-agent-token-value'),
+    websiteAgentTokenTitle: document.getElementById('website-agent-token-title'),
+    websiteAgentConfigValue: document.getElementById('website-agent-config-value'),
     websiteAgentTokenCopy: document.getElementById('website-agent-token-copy'),
     websiteAgentTokenClose: document.getElementById('website-agent-token-close'),
     websitesSearch: document.getElementById('websites-search'),
@@ -263,6 +265,9 @@ const dom = {
     websiteDetailProvisioning: document.getElementById('website-detail-provisioning'),
     websiteDetailHosting: document.getElementById('website-detail-hosting'),
     websiteDetailWordpress: document.getElementById('website-detail-wordpress'),
+    websiteDetailPlatformTab: document.getElementById('website-detail-platform-tab'),
+    websiteDetailPlatformTitle: document.getElementById('website-detail-platform-title'),
+    websiteDetailPlatformSubtitle: document.getElementById('website-detail-platform-subtitle'),
     websiteGoLiveOpen: document.getElementById('website-go-live-open'),
     websiteGoLiveModal: document.getElementById('website-go-live-modal'),
     websiteGoLiveClose: document.getElementById('website-go-live-close'),
@@ -2414,8 +2419,14 @@ function buildHealthBand({ availabilityLabel, availabilityDetail, uptimePercent,
     if (maintenance) {
         const updates = (maintenance.plugin_updates ?? 0) + (maintenance.theme_updates ?? 0);
         const tone = /attention/i.test(maintenance.label || '') ? 'bad' : /scheduled/i.test(maintenance.label || '') ? 'warn' : maintenance.label === 'Up to date' ? 'good' : 'idle';
-        const note = maintenance.plugin_count == null ? 'Waiting for site data' : `${maintenance.plugin_count} plugins · ${updates} update${updates === 1 ? '' : 's'} pending`;
-        tiles.push(healthTile('Maintenance', maintenance.label || 'Checking…', note, tone));
+        if (maintenance.platform === 'custom') {
+            const customTone = maintenance.status === 'current' ? 'good' : maintenance.status === 'attention' ? 'bad' : maintenance.status === 'setup' ? 'warn' : 'idle';
+            const customNote = maintenance.issue_count == null ? 'Waiting for site data' : `${maintenance.cms_version ? `Web Stamp CMS ${maintenance.cms_version} · ` : ''}${maintenance.issue_count} setup item${maintenance.issue_count === 1 ? '' : 's'} to fix`;
+            tiles.push(healthTile('Website setup', maintenance.label || 'Checking…', customNote, customTone));
+        } else {
+            const note = maintenance.plugin_count == null ? 'Waiting for site data' : `${maintenance.plugin_count} plugins · ${updates} update${updates === 1 ? '' : 's'} pending`;
+            tiles.push(healthTile('Maintenance', maintenance.label || 'Checking…', note, tone));
+        }
     }
 
     if (performance) {
@@ -2512,16 +2523,18 @@ async function loadManagedWebsites() {
                 : site.hosting_setup_dismissed
                 ? '<span class="setup-pill">Hosting managed manually</span>'
                 : (site.hosting_enabled ? '<span class="setup-pill setup-pill-warning">Hosting setup needed</span>' : '<span class="setup-pill">External hosting</span>');
-            const monitoringState = site.wordpress_enabled
+            const usesAgent = site.uses_site_agent ?? site.wordpress_enabled;
+            const isCustom = site.platform === 'custom';
+            const monitoringState = usesAgent
                 ? (site.agent_linked
                     ? `<span class="setup-pill ${site.agent_connected ? 'setup-pill-success' : 'setup-pill-danger'}"><span class="connection-dot ${site.agent_connected ? 'connected' : 'disconnected'}"></span>${site.agent_connected ? 'Monitoring connected' : 'Monitoring offline'}</span>`
                     : '<span class="setup-pill setup-pill-warning">Monitoring not connected</span>')
                 : '<span class="setup-pill">Monitoring not required</span>';
-            const tokenAction = !site.agent_linked && site.wordpress_enabled && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-get-agent-token="${site.id}" data-site-name="${escapeHtml(site.name)}">Install monitoring</button>` : '';
-            const monitoringAction = site.wordpress_enabled && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-check-website="${site.id}">${site.agent_connected ? 'Check monitoring' : 'Check connection'}</button>` : '';
+            const tokenAction = !site.agent_linked && usesAgent && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-get-agent-token="${site.id}" data-site-name="${escapeHtml(site.name)}" data-site-platform="${escapeHtml(site.platform || '')}">${isCustom ? 'Connect monitoring' : 'Install monitoring'}</button>` : '';
+            const monitoringAction = usesAgent && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-check-website="${site.id}">${site.agent_connected ? 'Check monitoring' : 'Check connection'}</button>` : '';
             const cpanelAction = isKrystalHosted && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-open-website-cpanel="${site.hosting_account_id}">Open cPanel</button>` : '';
             const editAction = state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-edit-website="${site.id}">Edit</button>` : '';
-            const environmentBadge = `<span class="setup-pill ${site.environment === 'development' ? 'setup-pill-warning' : 'setup-pill-success'}">${site.environment === 'development' ? 'DEVELOPMENT' : 'LIVE'}</span>`;
+            const environmentBadge = `<span class="setup-pill ${site.environment === 'development' ? 'setup-pill-warning' : 'setup-pill-success'}">${site.environment === 'development' ? 'DEVELOPMENT' : 'LIVE'}</span>${isCustom ? ' <span class="setup-pill">Custom code</span>' : ''}`;
             card.innerHTML = `<div><div class="site-name">${escapeHtml(site.name)} ${environmentBadge}</div><div class="site-url">${escapeHtml(site.current_domain || site.domain || site.login_url)} · ${escapeHtml(site.customer?.name || 'No customer')}</div><div class="website-connection-states">${hostingState}${monitoringState}</div></div><div class="site-actions">${tokenAction}${monitoringAction}${cpanelAction}${editAction}<button class="btn btn-primary btn-small" data-open-website="${site.id}">View details</button><a class="btn btn-ghost btn-small" href="${escapeHtml(site.login_url)}" target="_blank" rel="noopener">Visit site</a></div>`;
             dom.websitesList.appendChild(card);
         });
@@ -2553,14 +2566,14 @@ function openWebsiteEditModal(websiteId) {
     form.elements.domain.value = website.domain || '';
     form.elements.login_url.value = website.login_url || '';
     form.elements.environment.value = website.environment || 'production';
-    form.elements.wordpress_enabled.checked = Boolean(website.wordpress_enabled);
+    form.elements.platform.value = website.platform || '';
     form.elements.management_enabled.checked = Boolean(website.management_enabled);
     form.elements.hosting_enabled.checked = Boolean(website.hosting_enabled);
     form.elements.hosting_setup_dismissed.checked = Boolean(website.hosting_setup_dismissed);
     form.elements.google_analytics_property_id.value = website.google_analytics_property_id || '';
     form.elements.google_analytics_dashboard_url.value = website.google_analytics_dashboard_url || '';
     form.elements.notes.value = website.notes || '';
-    setFormStatus(dom.websiteEditStatus, website.wordpress_enabled ? 'WordPress monitoring is enabled for this website.' : 'Enable WordPress website to make monitoring setup available.');
+    setFormStatus(dom.websiteEditStatus, { wordpress: 'Monitoring connects through the WebStamp WordPress plugin.', custom: 'Monitoring connects to the Web Stamp CMS status endpoint (/ws-agent).' }[website.platform] || 'Choose WordPress or Custom code to make monitoring setup available.');
     dom.websiteEditModal.hidden = false;
 }
 
@@ -2589,7 +2602,7 @@ async function handleWebsiteEditSubmit(event) {
             domain,
             login_url: String(data.get('login_url') || '').trim(),
             environment: String(data.get('environment') || 'production'),
-            wordpress_enabled: form.elements.wordpress_enabled.checked,
+            platform: String(data.get('platform') || '') || null,
             management_enabled: form.elements.management_enabled.checked,
             hosting_enabled: form.elements.hosting_enabled.checked,
             hosting_setup_dismissed: form.elements.hosting_setup_dismissed.checked,
@@ -2696,6 +2709,9 @@ function renderWebsiteDetail(site) {
     const latest = site.latest_health_check || {};
     const customerSnapshot = site.customer_snapshot || {};
     const maintenanceSnapshot = customerSnapshot.maintenance || {};
+    const isCustomSite = site.platform === 'custom';
+    const cms = customerSnapshot.site || {};
+    const yesNo = (value) => value == null ? 'Unknown' : (value ? 'Yes' : 'No');
     if (dom.websiteDetailTitle) dom.websiteDetailTitle.textContent = site.name || 'Website';
     if (dom.websiteDetailDomain) dom.websiteDetailDomain.innerHTML = `${escapeHtml(site.current_domain || site.domain || site.login_url || '')} <span class="setup-pill ${site.environment === 'development' ? 'setup-pill-warning' : 'setup-pill-success'}">${site.environment === 'development' ? 'DEVELOPMENT' : 'LIVE'}</span>`;
     if (dom.websiteGoLiveOpen) dom.websiteGoLiveOpen.hidden = !site.go_live?.available;
@@ -2709,14 +2725,16 @@ function renderWebsiteDetail(site) {
             performance: customerSnapshot.performance,
         }) || '<div class="table-empty">Monitoring has not run for this website yet.</div>';
     }
-    if (dom.websiteDetailSummary) dom.websiteDetailSummary.innerHTML = [
+    if (dom.websiteDetailSummary) dom.websiteDetailSummary.innerHTML = (isCustomSite ? [
+        ['Overall status', customerSnapshot.overall_status || site.status || 'unknown'], ['Leads (30 days)', cms.leads?.last_30_days ?? 'unknown'], ['Unread leads', cms.leads?.unread ?? 'unknown'], ['Setup items to fix', cms.connected ? (cms.issues || []).filter((issue) => issue.level !== 'info').length : 'unknown'],
+    ] : [
         ['Overall status', customerSnapshot.overall_status || site.status || 'unknown'], ['WordPress', maintenanceSnapshot.wordpress_version || 'unknown'], ['Plugins', maintenanceSnapshot.plugin_count ?? 'unknown'], ['Out-of-date plugins', maintenanceSnapshot.plugin_updates ?? 'unknown'],
-    ].map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('');
+    ]).map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('');
     if (dom.websiteDetailOverview) dom.websiteDetailOverview.innerHTML = [
-        ['Customer', site.customer?.name || '—'], ['Current URL', `https://${site.current_domain || site.domain}`], ['Development domain', site.development_domain || '—'], ['Production domain', site.production_domain || 'Not launched'], ['Went live', formatDate(site.went_live_at)], ['Environment', site.environment || 'production'], ...(site.environment === 'development' ? [['Go Live', site.go_live?.available ? 'Ready' : (site.go_live?.issues || []).join(' ')]] : []), ['WordPress', site.wordpress_enabled ? 'Enabled' : 'No'], ['Management', site.management_enabled ? 'Enabled' : 'No'], ['Hosting', site.hosting_connected ? (site.hosting_server?.name || 'Krystal') : (site.hosting_enabled ? 'Setup not verified' : 'External')], ['Agent', site.agent_connected ? `Connected ${formatDate(site.agent_last_seen_at)}` : 'Not connected'], ['Subscription', site.subscription?.description || '—'], ['Internal notes', site.notes || '—'],
+        ['Customer', site.customer?.name || '—'], ['Current URL', `https://${site.current_domain || site.domain}`], ['Development domain', site.development_domain || '—'], ['Production domain', site.production_domain || 'Not launched'], ['Went live', formatDate(site.went_live_at)], ['Environment', site.environment || 'production'], ...(site.environment === 'development' ? [['Go Live', site.go_live?.available ? 'Ready' : (site.go_live?.issues || []).join(' ')]] : []), ['Platform', { wordpress: 'WordPress', custom: 'Custom code (Web Stamp CMS)', other: 'Other' }[site.platform] || (site.wordpress_enabled ? 'WordPress' : 'Not set')], ['Management', site.management_enabled ? 'Enabled' : 'No'], ['Hosting', site.hosting_connected ? (site.hosting_server?.name || 'Krystal') : (site.hosting_enabled ? 'Setup not verified' : 'External')], ['Agent', site.agent_connected ? `Connected ${formatDate(site.agent_last_seen_at)}` : 'Not connected'], ['Subscription', site.subscription?.description || '—'], ['Internal notes', site.notes || '—'],
     ].map(([label, value]) => `<div><div class="card-label">${escapeHtml(label)}</div><div class="site-name">${escapeHtml(String(value))}</div></div>`).join('');
     const diagnostics = site.data_source_diagnostics || {};
-    if (dom.websiteDetailDataSources) dom.websiteDetailDataSources.innerHTML = Object.entries({monitoring_system: 'Monitoring system', external_monitoring: 'External monitoring', ssl: 'SSL', wordpress_agent: 'WordPress Agent', hosting: 'Krystal hosting', performance: 'Performance scoring', backups: 'Backups'}).map(([key, label]) => {
+    if (dom.websiteDetailDataSources) dom.websiteDetailDataSources.innerHTML = Object.entries({monitoring_system: 'Monitoring system', external_monitoring: 'External monitoring', ssl: 'SSL', wordpress_agent: isCustomSite ? 'Website status endpoint' : 'WordPress Agent', hosting: 'Krystal hosting', performance: 'Performance scoring', backups: 'Backups'}).map(([key, label]) => {
         const source = diagnostics[key] || {};
         const status = String(source.status || 'pending').replaceAll('_', ' ');
         const checked = source.checked_at ? `Last updated ${formatDate(source.checked_at)}` : 'No successful update recorded';
@@ -2728,7 +2746,27 @@ function renderWebsiteDetail(site) {
         ['Disk usage', hosting.disk_used_bytes == null ? 'Not synced' : `${formatBytes(hosting.disk_used_bytes)} of ${formatBytes(hosting.disk_limit_bytes)}`], ['Bandwidth', hosting.bandwidth_used_bytes == null ? 'Not synced' : `${formatBytes(hosting.bandwidth_used_bytes)} of ${formatBytes(hosting.bandwidth_limit_bytes)}`],
         ['Inodes', hosting.inode_used == null ? 'Not synced' : `${hosting.inode_used} of ${hosting.inode_limit ?? '—'}`], ['Databases', hosting.database_count ?? 'Not synced'], ['Mailboxes', hosting.mailbox_count ?? 'Not synced'], ['PHP', hosting.php_version || latest.php_version || 'Unknown'], ['SSL', hosting.ssl_status || latest.ssl_status || 'Unknown'], ['Last hosting sync', formatDate(hosting.last_metrics_synced_at)],
     ].map(([label,value])=>`<div><div class="card-label">${escapeHtml(label)}</div><div class="site-name">${escapeHtml(String(value))}</div></div>`).join('');
-    if (dom.websiteDetailWordpress) dom.websiteDetailWordpress.innerHTML = [
+    if (dom.websiteDetailPlatformTab) dom.websiteDetailPlatformTab.textContent = isCustomSite ? 'Website CMS' : 'WordPress';
+    if (dom.websiteDetailPlatformTitle) dom.websiteDetailPlatformTitle.textContent = isCustomSite ? 'Web Stamp CMS' : 'WordPress';
+    if (dom.websiteDetailPlatformSubtitle) dom.websiteDetailPlatformSubtitle.textContent = isCustomSite ? 'Health, leads and setup checks reported by the site’s /ws-agent endpoint.' : 'Core, plugin, theme and Site Agent information.';
+    if (dom.websiteDetailWordpress && isCustomSite) {
+        const setup = cms.setup || {};
+        const rows = [
+            ['Connection', cms.connected ? `Connected · ${formatDate(cms.checked_at)}` : (site.agent_last_failed_at ? `Not answering since ${formatDate(site.agent_last_failed_at)}` : 'Waiting for the website files')],
+            ['CMS version', cms.cms_version || 'Unknown'], ['PHP version', cms.php_version || hosting.php_version || 'Unknown'],
+            ['Site mode', cms.environment === 'staging' ? 'Development copy (hidden from Google, tracking paused)' : cms.environment === 'live' ? 'Live' : 'Unknown'],
+            ['Visible to search engines', yesNo(cms.indexable)], ['Analytics tracking running', yesNo(cms.tracking_active)],
+            ['Leads last 7 days', cms.leads?.last_7_days ?? 'Unknown'], ['Leads last 30 days', cms.leads?.last_30_days ?? 'Unknown'], ['Unread leads', cms.leads?.unread ?? 'Unknown'],
+            ['Last lead', cms.leads?.last_received_at ? formatDate(cms.leads.last_received_at) : 'None yet'], ['Form emails failed (30 days)', cms.leads?.email_failures_30_days ?? 'Unknown'],
+            ['Published pages', cms.content?.published_pages ?? 'Unknown'], ['Last content edit', cms.content?.last_edited_at ? formatDate(cms.content.last_edited_at) : 'Unknown'], ['Last content backup', cms.content?.last_backup_at ? formatDate(cms.content.last_backup_at) : 'None yet'],
+            ['Content + uploads size', cms.storage ? formatBytes((cms.storage.data_bytes || 0) + (cms.storage.uploads_bytes || 0)) : 'Unknown'],
+            ['Google Analytics ID', yesNo(setup.analytics_tracking)], ['Analytics stats in admin', yesNo(setup.analytics_stats)], ['Search Console', yesNo(setup.search_console)],
+            ['SMTP2GO email', yesNo(setup.smtp_email)], ['Quote email address', yesNo(setup.quote_email)], ['Privacy policy', yesNo(setup.privacy_policy)], ['Admin account set up', yesNo(setup.admin_account)],
+        ];
+        const issues = (cms.issues || []).map((issue) => `<div class="site-card"><div><div class="site-name">${issue.level === 'critical' ? '⚠️ ' : issue.level === 'warning' ? '• ' : 'ℹ︎ '}${escapeHtml(issue.message)}</div></div></div>`).join('');
+        dom.websiteDetailWordpress.innerHTML = rows.map(([label, value]) => `<div><div class="card-label">${escapeHtml(label)}</div><div class="site-name">${escapeHtml(String(value))}</div></div>`).join('')
+            + (cms.connected ? `<div style="grid-column:1/-1"><div class="card-label">Setup checks</div>${issues || '<div class="site-name">Everything is set up.</div>'}</div>` : '');
+    } else if (dom.websiteDetailWordpress) dom.websiteDetailWordpress.innerHTML = [
         ['WordPress version', maintenanceSnapshot.wordpress_version || 'Unknown'], ['PHP version', maintenanceSnapshot.php_version || hosting.php_version || 'Unknown'], ['Plugins', maintenanceSnapshot.plugin_count ?? 'Unknown'], ['Plugin updates', maintenanceSnapshot.plugin_updates ?? 'Unknown'], ['Theme updates', maintenanceSnapshot.theme_updates ?? 'Unknown'], ['Site health', maintenanceSnapshot.site_health_status || 'Unknown'], ['Monitoring', site.agent_connected ? 'Site Agent connected' : (site.monitoring_enabled ? 'Agent connection needed' : 'Not enabled')], ['Last agent check-in', formatDate(site.agent_last_seen_at)],
     ].map(([label,value])=>`<div><div class="card-label">${escapeHtml(label)}</div><div class="site-name">${escapeHtml(String(value))}</div></div>`).join('');
     const checks = site.health_checks || [];
@@ -5395,7 +5433,23 @@ function setCustomerWebsiteMode(mode = 'choice') {
     }
 }
 
+/** Custom code websites skip the WordPress fields; the review text says what will actually be created. */
+function showCustomerWebsiteType() {
+    const form = dom.customerWebsiteKrystalForm;
+    if (!form) return;
+    const type = form.elements.website_type?.value || 'wordpress';
+    form.querySelectorAll('[data-wordpress-only]').forEach((element) => { element.hidden = type !== 'wordpress'; });
+    form.querySelectorAll('[data-custom-only]').forEach((element) => { element.hidden = type !== 'custom'; });
+    const review = document.getElementById('customer-website-review-text');
+    if (review) review.textContent = {
+        wordpress: 'The CRM will create the cPanel account, install and configure WordPress, then check DNS and SSL. No existing files will be overwritten.',
+        custom: 'The CRM will create the cPanel account, write ws-config.php (address, development mode and CRM connection), then check DNS and SSL. You then upload the website files to public_html.',
+        blank: 'The CRM will create an empty cPanel account, then check DNS and SSL.',
+    }[type] || '';
+}
+
 function setCustomerProvisioningStage(stage = 1) {
+    showCustomerWebsiteType();
     state.customerProvisioningStage = Math.max(1, Math.min(5, stage));
     dom.customerWebsiteKrystalForm?.querySelectorAll('[data-provision-stage]').forEach((panel) => { panel.hidden = Number(panel.dataset.provisionStage) !== state.customerProvisioningStage; });
     dom.customerWebsiteProvisioningSteps?.querySelectorAll(':scope > div').forEach((item, index) => { item.classList.toggle('active', index + 1 === state.customerProvisioningStage); item.classList.toggle('complete', index + 1 < state.customerProvisioningStage); });
@@ -5549,7 +5603,7 @@ function renderCustomerProvisioningRun(run) {
         : '';
     const complete = run.state === 'complete' ? (preview
         ? '<div class="manual-action-card"><strong>Local preview only</strong><p>No WHM account, WordPress installation, DNS connection, SSL certificate, or monitoring connection was created.</p></div>'
-        : `<div class="manual-action-card"><strong>Website created successfully</strong><p>Domain: ${escapeHtml(run.domain)}<br>Hosting: Verified in Krystal WHM<br>WordPress: ${run.website_type === 'wordpress' ? 'Installed' : 'Not selected'}<br>DNS: Connected<br>SSL: Active</p><p><a class="btn btn-outline btn-small" href="https://${escapeHtml(run.domain)}" target="_blank" rel="noopener">Open website</a> ${run.website_type === 'wordpress' ? `<a class="btn btn-outline btn-small" href="https://${escapeHtml(run.domain)}/wp-admin/" target="_blank" rel="noopener">Open WordPress admin</a> ${wordpressLoginActions(run.wordpress_login, run.website?.id)}` : ''}</p></div>`) : '';
+        : `<div class="manual-action-card"><strong>Website created successfully</strong><p>Domain: ${escapeHtml(run.domain)}<br>Hosting: Verified in Krystal WHM<br>${run.website_type === 'custom' ? 'Custom code: ws-config.php written — upload the website files to public_html' : `WordPress: ${run.website_type === 'wordpress' ? 'Installed' : 'Not selected'}`}<br>DNS: Connected<br>SSL: Active</p><p><a class="btn btn-outline btn-small" href="https://${escapeHtml(run.domain)}" target="_blank" rel="noopener">Open website</a> ${run.website_type === 'wordpress' ? `<a class="btn btn-outline btn-small" href="https://${escapeHtml(run.domain)}/wp-admin/" target="_blank" rel="noopener">Open WordPress admin</a> ${wordpressLoginActions(run.wordpress_login, run.website?.id)}` : ''}${run.website_type === 'custom' ? `<a class="btn btn-outline btn-small" href="https://${escapeHtml(run.domain)}/ws-admin/" target="_blank" rel="noopener">Open website admin (after upload)</a>` : ''}</p></div>`) : '';
     if (dom.customerWebsiteProvisioningResult) dom.customerWebsiteProvisioningResult.innerHTML = `<strong>${escapeHtml(labels[run.state] || 'Setup in progress')}</strong><br>${run.expected_ip ? `Assigned IP: ${escapeHtml(run.expected_ip)}<br>` : ''}${provider ? `Detected DNS: ${escapeHtml(provider)}<br>` : ''}${run.safe_error ? escapeHtml(run.safe_error) : ''}${inProgress}${dnsInstructions}${sslInstructions}${complete}`;
     if (dom.customerWebsiteProvisioningChecklist) dom.customerWebsiteProvisioningChecklist.innerHTML = (run.steps || []).map((step) => `<div class="customer-connect-domain"><div><strong>${step.status === 'complete' ? '✓' : step.status === 'failed' ? '!' : step.status === 'waiting' ? '◷' : step.status === 'manual_action' ? '↗' : '○'} ${escapeHtml(step.step.replaceAll('_', ' '))}</strong><small>${escapeHtml(step.safe_message || step.status)}</small></div></div>`).join('');
     const check = dom.customerWebsiteKrystalForm?.querySelector('[data-provision-check]');
@@ -10032,6 +10086,7 @@ if (dom.customerWebsiteKrystalForm) dom.customerWebsiteKrystalForm.addEventListe
 });
 if (dom.customerWebsiteKrystalForm) dom.customerWebsiteKrystalForm.addEventListener('change', (event) => {
     if (event.target.name === 'environment') showCustomerWebsiteEnvironment();
+    if (event.target.name === 'website_type') showCustomerWebsiteType();
 });
 if (dom.customerWebsiteKrystalForm?.elements.name) dom.customerWebsiteKrystalForm.elements.name.addEventListener('blur', () => {
     if (customerWebsiteEnvironment() === 'development' && !state.customerDevelopmentDomain) generateCustomerDevelopmentDomain();
@@ -10810,12 +10865,23 @@ if (dom.websitesList) dom.websitesList.addEventListener('click', async (event) =
         tokenButton.disabled = true;
         try {
             const response = await api.post(`/api/websites/${tokenButton.dataset.getAgentToken}/regenerate-agent-token`);
-            const token = response?.data?.data?.agent_token || '';
-            if (dom.websiteAgentTokenValue) dom.websiteAgentTokenValue.value = token;
-            if (dom.websiteAgentTokenSite) dom.websiteAgentTokenSite.textContent = `${tokenButton.dataset.siteName || 'Website'} — copy this into WordPress → Settings → WebStamp Agent, save it, then select Check connection.`;
+            const result = response?.data?.data || {};
+            const token = result.agent_token || '';
+            const siteName = tokenButton.dataset.siteName || 'Website';
+            const isCustom = tokenButton.dataset.sitePlatform === 'custom' || result.site_config !== undefined;
+            if (dom.websiteAgentTokenValue) { dom.websiteAgentTokenValue.value = token; dom.websiteAgentTokenValue.hidden = isCustom; }
+            if (dom.websiteAgentConfigValue) { dom.websiteAgentConfigValue.value = isCustom ? (result.site_config || '') : ''; dom.websiteAgentConfigValue.hidden = !isCustom || !result.site_config || result.site_config_written; }
+            if (dom.websiteAgentTokenTitle) dom.websiteAgentTokenTitle.textContent = isCustom ? 'Custom code website connection' : 'WordPress connection token';
+            if (dom.websiteAgentTokenSite) dom.websiteAgentTokenSite.textContent = !isCustom
+                ? `${siteName} — copy this into WordPress → Settings → WebStamp Agent, save it, then select Check connection.`
+                : result.site_config_written
+                    ? `${siteName} — the CRM wrote ws-config.php to the hosting account. Make sure the latest website files (with the /ws-agent endpoint) are uploaded, then select Check connection.`
+                    : `${siteName} — ${result.site_config_error ? `${result.site_config_error} ` : ''}Save the text below as ws-config.php in the website's public_html folder (next to index.php), then select Check connection.`;
+            if (dom.websiteAgentTokenCopy) dom.websiteAgentTokenCopy.hidden = isCustom && (result.site_config_written || !result.site_config);
             if (dom.websiteAgentTokenPanel) dom.websiteAgentTokenPanel.hidden = false;
-            dom.websiteAgentTokenValue?.focus(); dom.websiteAgentTokenValue?.select();
-            showToast('New connection token generated.');
+            const field = isCustom ? dom.websiteAgentConfigValue : dom.websiteAgentTokenValue;
+            if (field && !field.hidden) { field.focus(); field.select(); }
+            showToast(isCustom && result.site_config_written ? 'Connection settings written to the website.' : 'New connection token generated.');
         } catch (error) { showToast(getErrorMessage(error, 'Unable to generate a connection token.'), true); }
         finally { tokenButton.disabled = false; }
         return;
@@ -10830,19 +10896,25 @@ if (dom.websitesList) dom.websitesList.addEventListener('click', async (event) =
         const errors = response?.data?.data?.errors || [];
         await loadManagedWebsites();
         if (errors.includes('WordPress agent status is unavailable.')) showToast('The monitoring plugin could not be reached. Check the saved token and try again.', true);
+        else if (errors.includes('Website status endpoint is unavailable.')) showToast('The website status endpoint (/ws-agent) did not answer. Check the website files are uploaded and ws-config.php holds the current connection.', true);
         else showToast('Monitoring connected and website status updated.');
     }
     catch (error) { button.disabled = false; button.textContent = originalLabel; showToast(error?.response?.data?.message || 'Website check failed.', true); }
 });
 if (dom.websiteAgentTokenCopy) dom.websiteAgentTokenCopy.addEventListener('click', async () => {
-    const token = dom.websiteAgentTokenValue?.value || '';
-    if (!token) return;
-    try { await navigator.clipboard.writeText(token); }
-    catch (error) { dom.websiteAgentTokenValue.focus(); dom.websiteAgentTokenValue.select(); document.execCommand('copy'); }
-    showToast('Connection token copied.');
+    const configShown = dom.websiteAgentConfigValue && !dom.websiteAgentConfigValue.hidden && dom.websiteAgentConfigValue.value;
+    const field = configShown ? dom.websiteAgentConfigValue : dom.websiteAgentTokenValue;
+    const text = field?.value || '';
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); }
+    catch (error) { field.focus(); field.select(); document.execCommand('copy'); }
+    showToast(configShown ? 'ws-config.php contents copied.' : 'Connection token copied.');
 });
 if (dom.websiteAgentTokenClose) dom.websiteAgentTokenClose.addEventListener('click', () => {
-    if (dom.websiteAgentTokenValue) dom.websiteAgentTokenValue.value = '';
+    if (dom.websiteAgentTokenValue) { dom.websiteAgentTokenValue.value = ''; dom.websiteAgentTokenValue.hidden = false; }
+    if (dom.websiteAgentConfigValue) { dom.websiteAgentConfigValue.value = ''; dom.websiteAgentConfigValue.hidden = true; }
+    if (dom.websiteAgentTokenTitle) dom.websiteAgentTokenTitle.textContent = 'WordPress connection token';
+    if (dom.websiteAgentTokenCopy) dom.websiteAgentTokenCopy.hidden = false;
     if (dom.websiteAgentTokenPanel) dom.websiteAgentTokenPanel.hidden = true;
 });
 if (dom.websiteDetailBack) dom.websiteDetailBack.addEventListener('click', () => setActiveView(state.websiteDetailReturnView || 'websites'));
@@ -11029,12 +11101,12 @@ if (dom.managedWebsiteForm) dom.managedWebsiteForm.addEventListener('submit', as
             domain=parsed.hostname.toLowerCase();
         } catch(error) { throw new Error('Enter a valid domain, for example example.co.uk.'); }
         values.login_url=`https://${domain}`;
-        const payload = { ...values, customer_id: Number(values.customer_id), wordpress_enabled: dom.managedWebsiteForm.elements.wordpress_enabled.checked, management_enabled: dom.managedWebsiteForm.elements.management_enabled.checked, hosting_enabled: dom.managedWebsiteForm.elements.hosting_enabled.checked };
+        const payload = { ...values, customer_id: Number(values.customer_id), platform: values.platform || (values.website_type === 'custom' ? 'custom' : values.website_type === 'wordpress' ? 'wordpress' : null), management_enabled: dom.managedWebsiteForm.elements.management_enabled.checked, hosting_enabled: dom.managedWebsiteForm.elements.hosting_enabled.checked };
         let response;
         if (dom.managedWebsiteForm.elements.create_cpanel_account?.checked) {
             const server=state.hostingOptions.servers.find(item=>Number(item.id)===Number(values.hosting_server_id)); const packageItem=(server?.packages||[]).find(item=>Number(item.id)===Number(values.hosting_package_id));
             if(!server||!packageItem)throw new Error('Select a hosting provider and package.');
-            if(!window.confirm(`Create website for ${domain}?\n\nCustomer: ${dom.managedWebsiteCustomer?.selectedOptions[0]?.textContent||''}\nHosting: ${server.name}\nPackage: ${packageItem.name}\nAction: Create cPanel account${values.website_type==='wordpress'?' and prepare WordPress':''}.`))return;
+            if(!window.confirm(`Create website for ${domain}?\n\nCustomer: ${dom.managedWebsiteCustomer?.selectedOptions[0]?.textContent||''}\nHosting: ${server.name}\nPackage: ${packageItem.name}\nAction: Create cPanel account${values.website_type==='wordpress'?' and prepare WordPress':values.website_type==='custom'?' and write the custom code site settings':''}.`))return;
             response=await api.post('/api/website-provisioning',{customer_id:Number(values.customer_id),name:values.name,domain,environment:values.environment,hosting_server_id:Number(values.hosting_server_id),hosting_package_id:Number(values.hosting_package_id),wordpress_profile_id:values.wordpress_profile_id?Number(values.wordpress_profile_id):null,website_type:values.website_type,options:{install_agent:true,enable_monitoring:true,initial_check:true},idempotency_key:crypto.randomUUID()});
         } else response = await api.post('/api/websites', payload);
         const token = response?.data?.agent_token;

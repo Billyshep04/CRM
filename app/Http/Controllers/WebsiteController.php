@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Resources\WebsiteResource;
 use App\Models\Website;
 use App\Models\WebsiteActivity;
+use App\Services\Hosting\CustomSiteConfigWriter;
 use App\Services\Websites\WebsiteMonitor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -54,7 +55,7 @@ class WebsiteController extends Controller
 
     public function store(Request $request)
     {
-        $data = $this->validated($request);
+        $data = $this->withPlatform($this->validated($request));
         $token = Str::random(64);
         $domain = $data['domain'] ?? $this->domain($data['login_url']);
         $environment = $data['environment'] ?? 'production';
@@ -70,7 +71,7 @@ class WebsiteController extends Controller
 
     public function update(Request $request, Website $website)
     {
-        $data = $this->validated($request, true);
+        $data = $this->withPlatform($this->validated($request, true));
         if (isset($data['login_url']) && !array_key_exists('domain', $data)) $data['domain'] = $this->domain($data['login_url']);
         if (array_key_exists('domain', $data)) {
             $environment = $data['environment'] ?? $website->environment;
@@ -111,11 +112,39 @@ class WebsiteController extends Controller
         return response()->json(['data' => $check]);
     }
 
-    public function regenerateToken(Website $website)
+    public function regenerateToken(Website $website, CustomSiteConfigWriter $siteConfig)
     {
         $token = Str::random(64);
         $website->update(['agent_token_hash' => hash('sha256', $token), 'agent_token_encrypted' => $token]);
-        return response()->json(['data' => ['agent_token' => $token], 'message' => 'The old agent token is no longer valid.']);
+        if (! $website->isCustomCode()) {
+            return response()->json(['data' => ['agent_token' => $token], 'message' => 'The old agent token is no longer valid.']);
+        }
+
+        // Custom code sites: write ws-config.php straight onto Krystal hosting when possible, otherwise hand back the file to upload.
+        $website->loadMissing(['hostingServer', 'hostingAccount']);
+        $written = false;
+        $writeError = null;
+        $config = null;
+        try {
+            $config = $siteConfig->configFor($website);
+            if ($website->hasVerifiedHostingConnection()) {
+                $siteConfig->write($website->hostingServer, $website->hostingAccount, $config);
+                $written = true;
+            }
+        } catch (\RuntimeException $exception) {
+            $writeError = $exception->getMessage();
+        }
+        if ($written) {
+            WebsiteActivity::create(['website_id' => $website->id, 'created_by_user_id' => request()->user()?->id, 'type' => 'site_config_written', 'title' => 'Website connection settings updated', 'description' => 'The CRM wrote ws-config.php to the hosting account.', 'performed_at' => now()]);
+        }
+
+        return response()->json(['data' => [
+            'agent_token' => $token,
+            'site_config_written' => $written,
+            'site_config_error' => $writeError,
+            'site_config' => $config ? $siteConfig->render($config) : null,
+            'site_config_file' => CustomSiteConfigWriter::FILE,
+        ], 'message' => 'The old token is no longer valid.']);
     }
 
     public function activity(Request $request, Website $website)
@@ -131,13 +160,25 @@ class WebsiteController extends Controller
         return $request->validate([
             'customer_id' => [$required, 'integer', 'exists:customers,id'], 'hosting_server_id' => ['nullable', 'integer', 'exists:hosting_servers,id'], 'hosting_account_id' => ['nullable', 'integer', 'exists:hosting_accounts,id'], 'subscription_id' => ['nullable', 'integer', 'exists:subscriptions,id'],
             'name' => [$required, 'string', 'max:255'], 'domain' => ['nullable', 'string', 'max:255'], 'login_url' => [$required, 'url:http,https', 'max:2048'], 'environment' => ['sometimes', Rule::in(['production', 'staging', 'development'])],
-            'cpanel_username' => ['nullable', 'string', 'max:255'], 'wordpress_enabled' => ['sometimes', 'boolean'], 'management_enabled' => ['sometimes', 'boolean'], 'monitoring_enabled' => ['sometimes', 'boolean'], 'hosting_enabled' => ['sometimes', 'boolean'], 'hosting_setup_dismissed' => ['sometimes', 'boolean'],
+            'cpanel_username' => ['nullable', 'string', 'max:255'], 'platform' => ['sometimes', 'nullable', Rule::in(Website::PLATFORMS)], 'wordpress_enabled' => ['sometimes', 'boolean'], 'management_enabled' => ['sometimes', 'boolean'], 'monitoring_enabled' => ['sometimes', 'boolean'], 'hosting_enabled' => ['sometimes', 'boolean'], 'hosting_setup_dismissed' => ['sometimes', 'boolean'],
             'google_analytics_property_id' => ['nullable', 'string', 'max:255'], 'google_analytics_dashboard_url' => ['nullable', 'url:http,https', 'max:2048'],
             'status' => ['sometimes', Rule::in(['unknown', 'healthy', 'attention', 'critical', 'paused'])], 'notes' => ['nullable', 'string'], 'portal_visibility' => ['sometimes', 'array'], 'portal_visibility.*' => ['boolean'], 'metadata' => ['sometimes', 'nullable', 'array'],
         ]);
     }
 
     private function domain(string $url): ?string { return parse_url($url, PHP_URL_HOST) ?: null; }
+
+    /** The platform decides whether the WordPress plugin is expected; an old client sending only wordpress_enabled still works. */
+    private function withPlatform(array $data): array
+    {
+        if (array_key_exists('platform', $data)) {
+            $data['wordpress_enabled'] = $data['platform'] === Website::PLATFORM_WORDPRESS;
+        } elseif (($data['wordpress_enabled'] ?? null) === true) {
+            $data['platform'] = Website::PLATFORM_WORDPRESS;
+        }
+
+        return $data;
+    }
 
     private function needsSetup($query): void
     {
@@ -155,7 +196,7 @@ class WebsiteController extends Controller
                         ->orWhereDoesntHave('hostingAccount', fn ($q) => $q->whereNotNull('last_synced_at'));
                 });
             })->orWhere(function ($monitoring): void {
-                $monitoring->where('wordpress_enabled', true)->whereNull('agent_last_seen_at');
+                $monitoring->where(fn ($platform) => $platform->where('wordpress_enabled', true)->orWhere('platform', Website::PLATFORM_CUSTOM))->whereNull('agent_last_seen_at');
             });
         });
     }

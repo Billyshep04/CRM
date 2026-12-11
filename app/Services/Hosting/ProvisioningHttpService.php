@@ -28,6 +28,27 @@ class ProvisioningHttpService
     }
 
     /**
+     * Checks a custom code (Web Stamp CMS) website over HTTPS. A freshly created account has no files yet, so by default
+     * any HTTPS answer counts as reachable and 'has_site' says whether a real page came back. With $requireSite the
+     * homepage must answer 2xx/3xx (used before and after Go Live).
+     */
+    public function inspectCustomSite(string $domain, bool $requireSite = false): array
+    {
+        try {
+            $response = Http::timeout(15)->withOptions(['allow_redirects' => ['max' => 5, 'strict' => true]])->get("https://{$domain}/");
+            $stats = $response->handlerStats();
+            $home = ['status' => $response->status(), 'ok' => $response->status() >= 200 && $response->status() < 400, 'final_url' => $stats['url'] ?? "https://{$domain}/", 'response_time_ms' => isset($stats['total_time']) ? (int) round($stats['total_time'] * 1000) : null];
+        } catch (\Throwable) {
+            throw new RuntimeException("https://{$domain}/ did not respond over HTTPS.");
+        }
+        if ($requireSite && ! $home['ok']) {
+            throw new RuntimeException("https://{$domain}/ answered HTTP {$home['status']}. Upload the website files and check the homepage loads, then try again.");
+        }
+
+        return ['ready' => true, 'has_site' => $home['ok'], 'checks' => ['https_home' => $home]];
+    }
+
+    /**
      * A lightweight, SSL-independent check that a freshly attached addon
      * domain is actually being served, not just recorded as attached.
      * cPanel can report an addon domain as successfully created while the

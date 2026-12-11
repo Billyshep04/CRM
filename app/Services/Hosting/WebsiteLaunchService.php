@@ -21,6 +21,7 @@ class WebsiteLaunchService
         private ProvisioningSslService $ssl,
         private ProvisioningHttpService $http,
         private WebsiteMonitor $monitor,
+        private CustomSiteConfigWriter $siteConfig,
     ) {}
 
     public function process(WebsiteLaunchRun $run): WebsiteLaunchRun
@@ -49,7 +50,7 @@ class WebsiteLaunchService
             $website->update([
                 'domain' => $run->production_domain, 'current_domain' => $run->production_domain,
                 'production_domain' => $run->production_domain, 'environment' => 'production',
-                'login_url' => 'https://'.$run->production_domain.'/wp-admin/', 'went_live_at' => now(),
+                'login_url' => $website->adminUrlFor($run->production_domain), 'went_live_at' => now(),
             ]);
             $run->update(['state' => 'complete', 'failed_step' => null, 'safe_error' => null, 'completed_at' => now(), 'next_check_at' => null, 'recovery_encrypted' => null]);
             WebsiteActivity::create(['website_id' => $website->id, 'created_by_user_id' => $run->initiated_by_user_id, 'type' => 'website_went_live', 'title' => 'Website went live', 'description' => "Launched {$run->development_domain} as {$run->production_domain}.", 'performed_at' => now(), 'visible_to_customer' => true]);
@@ -68,6 +69,15 @@ class WebsiteLaunchService
         if (! $provider instanceof KrystalWhmProvider) throw new RuntimeException('Go Live currently requires a Krystal WHM connection.');
         $password = (string) $account->automation_password_encrypted;
         $result = [];
+
+        if ($website->isCustomCode()) {
+            $result = $this->customStep($run, $step->step, $provider);
+            if ($result !== null) {
+                $step->update(['status' => 'complete', 'completed_at' => now(), 'safe_message' => Str::headline($step->step).' complete.', 'metadata' => [...($step->metadata ?? []), ...$this->safeMetadata($result)]]);
+                return;
+            }
+            $result = [];
+        }
 
         if ($step->step === 'preflight') {
             if ($website->environment !== 'development' || ! $website->development_domain) throw new RuntimeException('Only a development website can use Go Live.');
@@ -145,6 +155,58 @@ class WebsiteLaunchService
         $step->update(['status' => 'complete', 'completed_at' => now(), 'safe_message' => Str::headline($step->step).' complete.', 'metadata' => [...($step->metadata ?? []), ...$this->safeMetadata($result)]]);
     }
 
+    /**
+     * Custom code (Web Stamp CMS) websites need no SSH or WordPress tooling: the site reads its address from ws-config.php,
+     * which the CRM rewrites through cPanel. Returns null for the shared steps (domain, DNS and SSL), which run as usual.
+     */
+    private function customStep(WebsiteLaunchRun $run, string $step, KrystalWhmProvider $provider): ?array
+    {
+        $website = $run->website;
+        $account = $run->account;
+        $server = $website->hostingServer;
+
+        if ($step === 'preflight') {
+            if ($website->environment !== 'development' || ! $website->development_domain) throw new RuntimeException('Only a development website can use Go Live.');
+            if ($account->provider_missing || $account->status !== 'active') throw new RuntimeException('The linked Krystal hosting account is missing or inactive. Sync hosting before retrying.');
+            $matches = $provider->domainOwners($server, $run->production_domain);
+            if ($matches !== []) {
+                if (count($matches) !== 1 || strtolower((string) ($matches[0]['username'] ?? '')) !== strtolower($account->username)) {
+                    throw new RuntimeException('The production domain already exists on Krystal. Remove the conflict or explicitly link that account before launching.');
+                }
+                $provider->verifyAddonDomain($server, $account, $run->production_domain);
+            }
+            $verified = $provider->verifyAccount($server, $account);
+            if (! ($verified['ready'] ?? false)) throw new RuntimeException('Krystal could not verify the development hosting account.');
+            $site = $this->http->inspectCustomSite($run->development_domain, true);
+            $run->update(['expected_ip' => $verified['assigned_ip'] ?? $account->assigned_ip, 'recovery_encrypted' => ['original_domain' => $run->development_domain, 'original_username' => $account->username]]);
+
+            return ['ready' => true, 'account' => $account->username, 'expected_ip' => $verified['assigned_ip'] ?? $account->assigned_ip, 'development_site' => data_get($site, 'checks.https_home.status')];
+        }
+        if ($step === 'configure_site' || $step === 'migrate_wordpress') {
+            $config = $this->siteConfig->build($run->production_domain, false, [$run->development_domain], (string) $website->agent_token_hash);
+
+            return $this->siteConfig->write($server, $account, $config);
+        }
+        if ($step === 'verify_production') {
+            $result = $this->http->inspectCustomSite($run->production_domain, true);
+            $website->update(['domain' => $run->production_domain, 'current_domain' => $run->production_domain, 'login_url' => $website->adminUrlFor($run->production_domain)]);
+            // Only insist on the status endpoint when the site has reported before (older custom sites may not have it yet).
+            if ($website->monitoring_enabled && $website->agent_last_seen_at) {
+                $check = $this->monitor->check($website->fresh(['hostingServer', 'hostingAccount']), 'manual');
+                if (! $check->wordpress_checked_at) throw new RuntimeException('The website is live, but its CRM status endpoint has not answered on the production domain yet. Check that the latest website files are uploaded, then choose Check again.');
+                $result['monitoring_verified'] = true;
+            }
+
+            return $result;
+        }
+        if ($step === 'redirect_development_domain') {
+            // Written into ws-config.php by configure_site ('redirect_hosts'); the site sends old-address visitors to the live domain.
+            return ['redirected' => true, 'from_domain' => $run->development_domain, 'to_domain' => $run->production_domain, 'method' => 'site_config'];
+        }
+
+        return null;
+    }
+
     private function fail(WebsiteLaunchRun $run, $step, string $message): WebsiteLaunchRun
     {
         $step?->update(['status' => 'failed', 'completed_at' => now(), 'safe_message' => $message]);
@@ -154,12 +216,12 @@ class WebsiteLaunchService
 
     private function state(string $step): string
     {
-        return ['preflight' => 'validating', 'attach_production_domain' => 'attaching_domain', 'verify_production_domain' => 'reconciling_hosting', 'check_dns' => 'checking_dns', 'migrate_wordpress' => 'migrating_wordpress', 'trigger_autossl' => 'requesting_ssl', 'check_ssl' => 'checking_ssl', 'verify_production' => 'verifying_production', 'redirect_development_domain' => 'redirecting_development_domain'][$step] ?? 'pending';
+        return ['preflight' => 'validating', 'attach_production_domain' => 'attaching_domain', 'verify_production_domain' => 'reconciling_hosting', 'check_dns' => 'checking_dns', 'migrate_wordpress' => 'migrating_wordpress', 'configure_site' => 'configuring_site', 'trigger_autossl' => 'requesting_ssl', 'check_ssl' => 'checking_ssl', 'verify_production' => 'verifying_production', 'redirect_development_domain' => 'redirecting_development_domain'][$step] ?? 'pending';
     }
 
     private function stepOrder(string $step): int
     {
-        $order = ['preflight', 'attach_production_domain', 'verify_production_domain', 'check_dns', 'trigger_autossl', 'check_ssl', 'migrate_wordpress', 'verify_production', 'redirect_development_domain'];
+        $order = ['preflight', 'attach_production_domain', 'verify_production_domain', 'check_dns', 'trigger_autossl', 'check_ssl', 'migrate_wordpress', 'configure_site', 'verify_production', 'redirect_development_domain'];
         $position = array_search($step, $order, true);
         return $position === false ? count($order) : $position;
     }

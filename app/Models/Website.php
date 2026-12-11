@@ -30,6 +30,7 @@ class Website extends Model
         'went_live_at',
         'login_url',
         'environment',
+        'platform',
         'cpanel_username',
         'google_analytics_property_id',
         'google_analytics_dashboard_url',
@@ -111,6 +112,35 @@ class Website extends Model
         $host = parse_url(str_contains($value, '://') ? $value : "https://{$value}", PHP_URL_HOST) ?: $value;
 
         return preg_replace('/^www\./', '', rtrim($host, '.'));
+    }
+
+    public const PLATFORM_WORDPRESS = 'wordpress';
+    public const PLATFORM_CUSTOM = 'custom';
+    public const PLATFORM_OTHER = 'other';
+    public const PLATFORMS = [self::PLATFORM_WORDPRESS, self::PLATFORM_CUSTOM, self::PLATFORM_OTHER];
+
+    /** A custom code website built on the Web Stamp CMS (status comes from its /ws-agent endpoint, not a WordPress plugin). */
+    public function isCustomCode(): bool
+    {
+        return $this->platform === self::PLATFORM_CUSTOM;
+    }
+
+    /** Whether the CRM expects a site agent (the WordPress plugin or the Web Stamp CMS endpoint) to report on this website. */
+    public function usesSiteAgent(): bool
+    {
+        return (bool) $this->wordpress_enabled || $this->isCustomCode();
+    }
+
+    /** The admin address for this website's platform. */
+    public function adminUrlFor(string $domain): string
+    {
+        $path = match (true) {
+            $this->isCustomCode() => '/ws-admin/',
+            (bool) $this->wordpress_enabled => '/wp-admin/',
+            default => '/',
+        };
+
+        return 'https://'.$domain.$path;
     }
 
     public static function defaultPortalVisibility(): array

@@ -24,7 +24,7 @@ class WebsiteLaunchController extends Controller
         if ($website->environment !== 'development') $issues[] = 'This website is not marked as a development website.';
         if (! $website->hostingServer || ! $website->hostingAccount) $issues[] = 'A verified Krystal hosting account must be linked.';
         if ($website->hostingAccount?->provider_missing) $issues[] = 'The linked hosting account is no longer present in Krystal.';
-        if (! $website->hostingAccount?->automation_password_encrypted) $issues[] = 'Automation credentials are not available for this development account.';
+        if (! $website->isCustomCode() && ! $website->hostingAccount?->automation_password_encrypted) $issues[] = 'Automation credentials are not available for this development account.';
         $provider = $website->hostingServer ? $providers->for($website->hostingServer) : null;
         if ($website->hostingServer && ! $provider instanceof KrystalWhmProvider) $issues[] = 'Go Live currently requires a Krystal WHM connection.';
 
@@ -62,7 +62,7 @@ class WebsiteLaunchController extends Controller
         $website->load(['hostingServer', 'hostingAccount']);
         if ($website->environment !== 'development') throw ValidationException::withMessages(['website' => ['Only a development website can be launched.']]);
         if (! $website->hostingServer || ! $website->hostingAccount || $website->hostingAccount->provider_missing) throw ValidationException::withMessages(['hosting' => ['A live, verified Krystal hosting account is required.']]);
-        if (! $website->hostingAccount->automation_password_encrypted) throw ValidationException::withMessages(['hosting' => ['Automation credentials are not available for this development account.']]);
+        if (! $website->isCustomCode() && ! $website->hostingAccount->automation_password_encrypted) throw ValidationException::withMessages(['hosting' => ['Automation credentials are not available for this development account.']]);
         $provider = $providers->for($website->hostingServer);
         if (! $provider instanceof KrystalWhmProvider) throw ValidationException::withMessages(['hosting' => ['Go Live currently requires a Krystal WHM connection.']]);
 
@@ -92,7 +92,10 @@ class WebsiteLaunchController extends Controller
                 'development_domain' => $website->development_domain ?: $website->domain, 'production_domain' => $domain,
                 'options' => ['enable_indexing' => (bool) ($data['enable_indexing'] ?? false), 'dns_override' => (bool) ($data['dns_override'] ?? false)],
             ]);
-            foreach (['preflight', 'attach_production_domain', 'verify_production_domain', 'check_dns', 'trigger_autossl', 'check_ssl', 'migrate_wordpress', 'verify_production', 'redirect_development_domain'] as $step) $run->steps()->create(['step' => $step]);
+            $steps = $website->isCustomCode()
+                ? ['preflight', 'attach_production_domain', 'verify_production_domain', 'check_dns', 'trigger_autossl', 'check_ssl', 'configure_site', 'verify_production', 'redirect_development_domain']
+                : ['preflight', 'attach_production_domain', 'verify_production_domain', 'check_dns', 'trigger_autossl', 'check_ssl', 'migrate_wordpress', 'verify_production', 'redirect_development_domain'];
+            foreach ($steps as $step) $run->steps()->create(['step' => $step]);
             return $run;
         });
 

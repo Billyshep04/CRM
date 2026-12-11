@@ -26,6 +26,7 @@ class WebsiteProvisioner
         private ProvisioningDnsService $dns,
         private ProvisioningSslService $ssl,
         private ProvisioningHttpService $http,
+        private CustomSiteConfigWriter $siteConfig,
     ) {}
 
     public function process(WebsiteProvisioningRun $run): WebsiteProvisioningRun
@@ -150,6 +151,10 @@ class WebsiteProvisioner
             $result = $live ? $this->wordpress->testSsh($server, $this->account($run), $this->secrets($run)['cpanel_password']) : ['connected' => true, 'port' => 722, 'mock' => true];
         } elseif (in_array($step->step, ['download_wordpress', 'create_database', 'create_database_user', 'grant_database_privileges', 'create_wp_config', 'install_wordpress', 'configure_wordpress', 'verify_wordpress'], true)) {
             $result = $this->wordpressStep($run, $step->step, $live, $provider);
+        } elseif ($step->step === 'write_site_config') {
+            // Custom code sites: tell the (not yet uploaded) Web Stamp CMS its address, development mode and CRM token.
+            $config = $this->siteConfig->configFor($website);
+            $result = $live ? $this->siteConfig->write($server, $this->account($run), $config) : ['written' => true, 'mock' => true, 'site_url' => $config['site_url'], 'staging' => $config['staging']];
         } elseif ($step->step === 'check_dns') {
             $result = $this->dnsStep($run, $live);
         } elseif ($step->step === 'check_ssl') {
@@ -160,6 +165,14 @@ class WebsiteProvisioner
             else throw new ManualProvisioningActionRequired('Install the WebStamp Site Agent in WordPress and enter the website monitoring token.');
         } elseif ($step->step === 'enable_monitoring') {
             $website->update(['monitoring_enabled' => true]);
+        } elseif ($step->step === 'run_initial_health_check' && $run->website_type === 'custom') {
+            $result = $run->mode === 'mock' ? ['ready' => true, 'mock' => true, 'has_site' => false, 'checks' => ['https_home' => ['status' => 403, 'response_time_ms' => 1]]] : $this->http->inspectCustomSite($run->domain);
+            if ($live) {
+                $home = data_get($result, 'checks.https_home', []);
+                $hasSite = (bool) ($result['has_site'] ?? false);
+                WebsiteHealthCheck::create(['website_id' => $website->id, 'check_type' => 'provisioning', 'uptime_status' => $hasSite ? 'online' : 'unknown', 'http_status' => $home['status'] ?? null, 'response_time_ms' => $home['response_time_ms'] ?? null, 'overall_status' => $hasSite ? 'healthy' : 'unknown', 'checked_at' => now(), 'warnings' => $hasSite ? [] : ['Hosting is ready. Upload the website files to public_html.'], 'errors' => [], 'metrics' => $this->safeMetadata($result)]);
+                $website->update(['status' => $hasSite ? 'healthy' : 'unknown', 'last_checked_at' => now()]);
+            }
         } elseif ($step->step === 'run_initial_health_check') {
             $result = $run->mode === 'mock' ? ['ready' => true, 'mock' => true, 'checks' => ['https_home' => ['status' => 200, 'response_time_ms' => 1]]] : $this->http->inspect($run->domain);
             if ($live) {
@@ -307,6 +320,6 @@ class WebsiteProvisioner
         }
         throw new RuntimeException('A unique cPanel username could not be generated. Choose Check again to retry.');
     }
-    private function state(string $step): string { return ['validate_prerequisites' => 'validating', 'create_cpanel_account' => 'creating_hosting', 'wait_for_cpanel' => 'waiting_for_hosting', 'connect_ssh' => 'connecting_ssh', 'download_wordpress' => 'installing_wordpress', 'create_database' => 'installing_wordpress', 'create_database_user' => 'installing_wordpress', 'grant_database_privileges' => 'installing_wordpress', 'create_wp_config' => 'installing_wordpress', 'install_wordpress' => 'installing_wordpress', 'configure_wordpress' => 'configuring_wordpress', 'verify_wordpress' => 'verifying_wordpress', 'check_dns' => 'checking_dns', 'check_ssl' => 'checking_ssl', 'install_agent' => 'installing_agent', 'enable_monitoring' => 'enabling_monitoring', 'run_initial_health_check' => 'running_checks'][$step] ?? 'pending'; }
+    private function state(string $step): string { return ['validate_prerequisites' => 'validating', 'create_cpanel_account' => 'creating_hosting', 'wait_for_cpanel' => 'waiting_for_hosting', 'connect_ssh' => 'connecting_ssh', 'download_wordpress' => 'installing_wordpress', 'create_database' => 'installing_wordpress', 'create_database_user' => 'installing_wordpress', 'grant_database_privileges' => 'installing_wordpress', 'create_wp_config' => 'installing_wordpress', 'install_wordpress' => 'installing_wordpress', 'configure_wordpress' => 'configuring_wordpress', 'verify_wordpress' => 'verifying_wordpress', 'write_site_config' => 'configuring_site', 'check_dns' => 'checking_dns', 'check_ssl' => 'checking_ssl', 'install_agent' => 'installing_agent', 'enable_monitoring' => 'enabling_monitoring', 'run_initial_health_check' => 'running_checks'][$step] ?? 'pending'; }
     private function safeMetadata(array $result): array { return collect($result)->except(['password', 'admin_password', 'database_password', 'token', 'agent_token', 'api_token', 'output', 'stdout', 'stderr'])->all(); }
 }
