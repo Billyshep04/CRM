@@ -413,6 +413,17 @@ const dom = {
     recurringCostEffectiveField: document.getElementById('recurring-cost-effective-field'),
     recurringCostsList: document.getElementById('recurring-costs-list'),
     costsRefresh: document.getElementById('costs-refresh'),
+    costsRangeForm: document.getElementById('costs-range-form'),
+    costsRangeFrom: document.getElementById('costs-range-from'),
+    costsRangeTo: document.getElementById('costs-range-to'),
+    costsRangePresets: document.getElementById('costs-range-presets'),
+    costsRangeExport: document.getElementById('costs-range-export'),
+    costsRangeTable: document.getElementById('costs-range-table'),
+    costsRangeTotal: document.getElementById('costs-range-total'),
+    costsRangeRecurring: document.getElementById('costs-range-recurring'),
+    costsRangeOneOff: document.getElementById('costs-range-one-off'),
+    costsRangeCount: document.getElementById('costs-range-count'),
+    costsRangeStatus: document.getElementById('costs-range-status'),
     jobForm: document.getElementById('job-form'),
     jobFormTitle: document.getElementById('job-form-title'),
     jobFormStatus: document.getElementById('job-form-status'),
@@ -564,6 +575,8 @@ const state = {
     jobPhotos: [],
     costs: [],
     costsMonths: [],
+    costsRange: null,
+    costsRangeEntries: [],
     costsSelectedMonth: null,
     recurringCosts: [],
     subscriptions: [],
@@ -1022,6 +1035,7 @@ function setActiveView(view) {
     if (view === 'costs') {
         loadCostMonths();
         loadRecurringCosts();
+        initCostRange();
     }
     if (view === 'monthly-finance' && state.role === 'admin') {
         loadMonthlyFinance();
@@ -6442,20 +6456,163 @@ async function handleCostSubmit(event) {
     }
 }
 
-async function downloadReceipt(id, filename) {
+function filenameFromDisposition(header) {
+    if (!header) return '';
+    const encoded = header.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
+    if (encoded) {
+        try { return decodeURIComponent(encoded[1].trim().replace(/^"|"$/g, '')); } catch (error) { /* fall through */ }
+    }
+    const plain = header.match(/filename\s*=\s*"?([^";]+)"?/i);
+    return plain ? plain[1].trim() : '';
+}
+
+async function downloadReceipt(id, fallbackName = `receipt-${id}`, statusElement = dom.costFormStatus) {
     try {
         const response = await api.get(`/api/costs/${id}/receipt`, { responseType: 'blob' });
-        const blobUrl = window.URL.createObjectURL(new Blob([response.data]));
+        const contentType = response.headers?.['content-type'] || response.data?.type || '';
+        const filename = filenameFromDisposition(response.headers?.['content-disposition']) || fallbackName;
+        const blobUrl = window.URL.createObjectURL(new Blob([response.data], contentType ? { type: contentType } : undefined));
         const link = document.createElement('a');
         link.href = blobUrl;
         link.download = filename;
         document.body.appendChild(link);
         link.click();
         link.remove();
+        window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+    } catch (error) {
+        setFormStatus(statusElement, 'Unable to download receipt.', true);
+    }
+}
+
+function toIsoDate(date) {
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function formatUkDate(value) {
+    if (!value) return '';
+    const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
+    if (!year || !month || !day) return '';
+    return new Date(year, month - 1, day).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function costRangePreset(preset, today = new Date()) {
+    const year = today.getFullYear();
+    const month = today.getMonth();
+    // UK tax year runs 6 April to 5 April.
+    const taxYearStart = today >= new Date(year, 3, 6) ? year : year - 1;
+    switch (preset) {
+        case 'this-month': return [new Date(year, month, 1), new Date(year, month + 1, 0)];
+        case 'last-month': return [new Date(year, month - 1, 1), new Date(year, month, 0)];
+        case 'last-3-months': return [new Date(year, month - 2, 1), new Date(year, month + 1, 0)];
+        case 'tax-year': return [new Date(taxYearStart, 3, 6), new Date(taxYearStart + 1, 3, 5)];
+        case 'last-tax-year': return [new Date(taxYearStart - 1, 3, 6), new Date(taxYearStart, 3, 5)];
+        default: return null;
+    }
+}
+
+function getCostRange() {
+    const from = dom.costsRangeFrom?.value;
+    const to = dom.costsRangeTo?.value;
+    if (!from || !to) {
+        setFormStatus(dom.costsRangeStatus, 'Choose a from and to date.', true);
+        return null;
+    }
+    if (from > to) {
+        setFormStatus(dom.costsRangeStatus, 'The from date must be on or before the to date.', true);
+        return null;
+    }
+    return { from, to };
+}
+
+function renderCostRangeEmpty(message) {
+    resetTable(dom.costsRangeTable);
+    dom.costsRangeTable.insertAdjacentHTML('beforeend', `<div class="table-row table-empty costs-range"><span>${escapeHtml(message)}</span><span></span><span></span><span></span><span></span></div>`);
+}
+
+async function loadCostRange() {
+    if (!dom.costsRangeTable) return;
+    const range = getCostRange();
+    if (!range) return;
+    state.costsRange = range;
+    setFormStatus(dom.costsRangeStatus, 'Loading costs...');
+    if (dom.costsRangeExport) dom.costsRangeExport.disabled = true;
+
+    try {
+        const params = new URLSearchParams(range);
+        const response = await api.get(`/api/costs/range?${params}`);
+        const data = response?.data ?? {};
+        state.costsRangeEntries = data.entries ?? [];
+        if (dom.costsRangeTotal) dom.costsRangeTotal.textContent = formatCurrency(Number(data.total ?? 0));
+        if (dom.costsRangeRecurring) dom.costsRangeRecurring.textContent = formatCurrency(Number(data.recurring_total ?? 0));
+        if (dom.costsRangeOneOff) dom.costsRangeOneOff.textContent = formatCurrency(Number(data.one_off_total ?? 0));
+        if (dom.costsRangeCount) dom.costsRangeCount.textContent = String(data.count ?? state.costsRangeEntries.length);
+        setFormStatus(dom.costsRangeStatus, `Showing ${formatUkDate(range.from)} to ${formatUkDate(range.to)}.`);
+        renderCostRange();
+        if (dom.costsRangeExport) dom.costsRangeExport.disabled = false;
+    } catch (error) {
+        setFormStatus(dom.costsRangeStatus, getErrorMessage(error, 'Unable to load costs for those dates.'), true);
+        renderCostRangeEmpty('Unable to load costs.');
+    }
+}
+
+function renderCostRange() {
+    if (!dom.costsRangeTable) return;
+    const entries = state.costsRangeEntries || [];
+    if (!entries.length) {
+        renderCostRangeEmpty('No costs between these dates.');
+        return;
+    }
+
+    resetTable(dom.costsRangeTable);
+    entries.forEach((cost) => {
+        const row = document.createElement('div');
+        row.className = 'table-row costs-range';
+        const receipt = cost.receipt_file_id && cost.cost_id
+            ? `<button class="btn btn-outline btn-small" type="button" data-range-receipt="${cost.cost_id}">Download</button>`
+            : '<span class="muted">—</span>';
+        row.innerHTML = `
+            <span>${escapeHtml(formatUkDate(cost.incurred_on))}</span>
+            <span>${escapeHtml(cost.description || '')}</span>
+            <span>${cost.entry_type === 'recurring' ? 'Recurring' : 'One-off'}</span>
+            <span>${formatCurrency(Number(cost.amount))}</span>
+            <span>${receipt}</span>
+        `;
+        dom.costsRangeTable.appendChild(row);
+    });
+}
+
+async function exportCostRange() {
+    const range = state.costsRange || getCostRange();
+    if (!range) return;
+    const button = dom.costsRangeExport;
+    if (button) { button.disabled = true; button.textContent = 'Exporting...'; }
+    try {
+        const params = new URLSearchParams(range);
+        const response = await api.get(`/api/costs/export?${params}`, { responseType: 'blob' });
+        const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = `webstamp-costs-${range.from}-to-${range.to}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
         window.URL.revokeObjectURL(blobUrl);
     } catch (error) {
-        setFormStatus(dom.costFormStatus, 'Unable to download receipt.', true);
+        setFormStatus(dom.costsRangeStatus, 'Unable to export costs.', true);
+    } finally {
+        if (button) { button.disabled = false; button.textContent = 'Export spreadsheet'; }
     }
+}
+
+function initCostRange() {
+    if (!dom.costsRangeFrom || !dom.costsRangeTo) return;
+    if (!dom.costsRangeFrom.value || !dom.costsRangeTo.value) {
+        const [from, to] = costRangePreset('this-month');
+        dom.costsRangeFrom.value = toIsoDate(from);
+        dom.costsRangeTo.value = toIsoDate(to);
+    }
+    loadCostRange();
 }
 
 async function handleCostAction(event) {
@@ -6478,8 +6635,8 @@ async function handleCostAction(event) {
     }
 
     if (action === 'receipt' && cost && cost.receipt_file_id) {
-        const filename = cost.receipt_file?.original_name || `receipt-${cost.id}`;
-        await downloadReceipt(cost.id, filename);
+        const filename = cost.receipt_file?.original_name || `receipt-${cost.cost_id}`;
+        await downloadReceipt(cost.cost_id, filename);
     }
 
     if (action === 'delete' && id) {
@@ -10292,7 +10449,34 @@ if (dom.costsTable) {
 }
 
 if (dom.costsRefresh) {
-    dom.costsRefresh.addEventListener('click', () => Promise.all([loadCostMonths(), loadRecurringCosts()]));
+    dom.costsRefresh.addEventListener('click', () => Promise.all([loadCostMonths(), loadRecurringCosts(), loadCostRange()]));
+}
+
+if (dom.costsRangeForm) {
+    dom.costsRangeForm.addEventListener('submit', (event) => { event.preventDefault(); loadCostRange(); });
+}
+[dom.costsRangeFrom, dom.costsRangeTo].forEach((input) => input?.addEventListener('change', () => {
+    state.costsRange = null;
+    if (dom.costsRangeExport) dom.costsRangeExport.disabled = true;
+}));
+if (dom.costsRangePresets) {
+    dom.costsRangePresets.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-range-preset]');
+        if (!button) return;
+        const range = costRangePreset(button.dataset.rangePreset);
+        if (!range) return;
+        dom.costsRangeFrom.value = toIsoDate(range[0]);
+        dom.costsRangeTo.value = toIsoDate(range[1]);
+        loadCostRange();
+    });
+}
+if (dom.costsRangeExport) dom.costsRangeExport.addEventListener('click', exportCostRange);
+if (dom.costsRangeTable) {
+    dom.costsRangeTable.addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-range-receipt]');
+        if (!button) return;
+        await downloadReceipt(Number(button.dataset.rangeReceipt), undefined, dom.costsRangeStatus);
+    });
 }
 
 if (dom.jobsFilterStatus) {

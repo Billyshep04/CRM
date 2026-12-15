@@ -1329,6 +1329,42 @@
                             </div>
                             </div>
 
+                            <div class="card wide costs-range-card">
+                                <div class="card-header">
+                                    <div><div class="card-title">Costs by date range</div><div class="card-subtitle">See every one-off and recurring cost between two dates, then export it as a spreadsheet.</div></div>
+                                    <button class="btn btn-primary" id="costs-range-export" type="button" disabled>Export spreadsheet</button>
+                                </div>
+                                <form class="costs-range-controls" id="costs-range-form">
+                                    <label class="field"><span>From</span><input type="date" id="costs-range-from" required></label>
+                                    <label class="field"><span>To</span><input type="date" id="costs-range-to" required></label>
+                                    <button class="btn btn-outline" type="submit">Show costs</button>
+                                </form>
+                                <div class="costs-range-presets" id="costs-range-presets">
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="this-month">This month</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="last-month">Last month</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="last-3-months">Last 3 months</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="tax-year">This tax year</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="last-tax-year">Last tax year</button>
+                                </div>
+                                <div class="costs-range-summary">
+                                    <div><span>Total</span><strong id="costs-range-total">--</strong></div>
+                                    <div><span>Recurring</span><strong id="costs-range-recurring">--</strong></div>
+                                    <div><span>One-off</span><strong id="costs-range-one-off">--</strong></div>
+                                    <div><span>Entries</span><strong id="costs-range-count">--</strong></div>
+                                </div>
+                                <div id="costs-range-status" class="form-hint"></div>
+                                <div class="table" id="costs-range-table">
+                                    <div class="table-row table-header costs-range">
+                                        <span>Date</span>
+                                        <span>Description</span>
+                                        <span>Type</span>
+                                        <span>Amount</span>
+                                        <span>Receipt</span>
+                                    </div>
+                                    <div class="table-row table-empty costs-range"><span>Choose dates to see costs.</span><span></span><span></span><span></span><span></span></div>
+                                </div>
+                            </div>
+
                             <div class="content-grid costs-entry-grid">
                         <div class="card">
                             <div class="card-header">
