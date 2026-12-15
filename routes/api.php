@@ -151,6 +151,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('jobs/{job}/photos/{file}/download', [JobController::class, 'downloadPhoto']);
         Route::get('costs/months', [CostController::class, 'months']);
         Route::get('costs/monthly', [CostController::class, 'monthly']);
+        Route::get('costs/range', [CostController::class, 'range']);
+        Route::get('costs/export', [CostController::class, 'export']);
         Route::apiResource('costs', CostController::class);
         Route::get('costs/{cost}/receipt', [CostController::class, 'downloadReceipt']);
         Route::apiResource('recurring-costs', RecurringCostController::class)->only(['index', 'store', 'update', 'destroy']);

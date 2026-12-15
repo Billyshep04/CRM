@@ -11,8 +11,13 @@ class RecurringCostService
 {
     public function entriesForMonth(Carbon $month): array
     {
-        $start = $month->copy()->startOfMonth();
-        $end = $month->copy()->endOfMonth();
+        return $this->entriesForRange($month->copy()->startOfMonth(), $month->copy()->endOfMonth());
+    }
+
+    public function entriesForRange(Carbon $start, Carbon $end): array
+    {
+        $start = $start->copy()->startOfDay();
+        $end = $end->copy()->endOfDay();
         $oneOffs = Cost::query()->with('receiptFile')->where('is_recurring', false)->whereBetween('incurred_on', [$start->toDateString(), $end->toDateString()])->orderBy('incurred_on')->get();
         $entries = $oneOffs->map(fn (Cost $cost) => [
             'id' => 'cost-'.$cost->id, 'cost_id' => $cost->id, 'recurring_cost_id' => null, 'entry_type' => 'one_off',

@@ -1423,6 +1423,67 @@ body[data-role="admin"] .admin-inline-only {
     grid-template-columns: 0.8fr 1.6fr 0.7fr 0.9fr 0.8fr 0.7fr;
 }
 
+.table-row.costs-range {
+    grid-template-columns: 0.9fr 2fr 0.8fr 0.8fr 0.8fr;
+}
+
+.costs-range-controls {
+    display: grid;
+    grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) auto;
+    gap: 12px;
+    align-items: end;
+}
+
+.costs-range-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0 16px;
+}
+
+.costs-range-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 8px;
+}
+
+.costs-range-summary > div {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-muted);
+}
+
+.costs-range-summary span {
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.costs-range-summary strong {
+    font-size: 18px;
+    color: var(--text);
+}
+
+#costs-range-status {
+    min-height: 18px;
+    margin-bottom: 8px;
+}
+
+@media (max-width: 720px) {
+    .costs-range-controls,
+    .costs-range-summary {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .costs-range-controls .btn {
+        grid-column: 1 / -1;
+    }
+}
+
 .table-row.opportunities {
     grid-template-columns: minmax(120px, 1fr) minmax(180px, 1.5fr) minmax(90px, 0.7fr) minmax(90px, 0.7fr) minmax(90px, 0.7fr) minmax(100px, 0.8fr) minmax(280px, 1.7fr);
     align-items: center;
@@ -2468,6 +2529,12 @@ body[data-role="staff"] .staff-member-only {
     #costs-table .table-row.costs:not(.table-empty) > span:nth-child(5) {
         --cell-label: "Receipt";
     }
+
+    #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(1) { --cell-label: "Date"; }
+    #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(2) { --cell-label: "Description"; }
+    #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(3) { --cell-label: "Type"; }
+    #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(4) { --cell-label: "Amount"; }
+    #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(5) { --cell-label: "Receipt"; }
 
     #staff-users-table .table-row.staff-users:not(.table-empty) > span:nth-child(3) {
         --cell-label: "Created";

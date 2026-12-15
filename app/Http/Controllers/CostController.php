@@ -46,6 +46,77 @@ class CostController extends Controller
         ]);
     }
 
+    public function range(Request $request, RecurringCostService $costs)
+    {
+        [$from, $to] = $this->validatedRange($request);
+        $entries = collect($costs->entriesForRange($from, $to));
+
+        return response()->json([
+            'from' => $from->toDateString(),
+            'to' => $to->toDateString(),
+            'entries' => $entries->values()->all(),
+            'count' => $entries->count(),
+            'one_off_total' => round($entries->where('entry_type', 'one_off')->sum('amount'), 2),
+            'recurring_total' => round($entries->where('entry_type', 'recurring')->sum('amount'), 2),
+            'total' => round($entries->sum('amount'), 2),
+        ]);
+    }
+
+    public function export(Request $request, RecurringCostService $costs)
+    {
+        [$from, $to] = $this->validatedRange($request);
+        $entries = collect($costs->entriesForRange($from, $to));
+        $filename = sprintf('webstamp-costs-%s-to-%s.csv', $from->toDateString(), $to->toDateString());
+
+        return response()->streamDownload(function () use ($entries, $from, $to) {
+            $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM so Excel reads £ and accents correctly
+            fputcsv($out, ['Costs from '.$from->format('d/m/Y').' to '.$to->format('d/m/Y')]);
+            fputcsv($out, []);
+            fputcsv($out, ['Date', 'Description', 'Type', 'Amount (GBP)', 'Notes', 'Receipt']);
+            foreach ($entries as $entry) {
+                fputcsv($out, [
+                    Carbon::parse($entry['incurred_on'])->format('d/m/Y'),
+                    $this->csvSafe($entry['description']),
+                    $entry['entry_type'] === 'recurring' ? 'Recurring' : 'One-off',
+                    number_format((float) $entry['amount'], 2, '.', ''),
+                    $this->csvSafe($entry['notes']),
+                    $entry['receipt_file_id'] ? 'Yes' : 'No',
+                ]);
+            }
+            fputcsv($out, []);
+            fputcsv($out, ['', 'One-off total', '', number_format($entries->where('entry_type', 'one_off')->sum('amount'), 2, '.', '')]);
+            fputcsv($out, ['', 'Recurring total', '', number_format($entries->where('entry_type', 'recurring')->sum('amount'), 2, '.', '')]);
+            fputcsv($out, ['', 'Total', '', number_format($entries->sum('amount'), 2, '.', '')]);
+            fclose($out);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    /** @return array{0: Carbon, 1: Carbon} */
+    private function validatedRange(Request $request): array
+    {
+        $validated = $request->validate([
+            'from' => ['required', 'date_format:Y-m-d'],
+            'to' => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
+        ]);
+        $from = Carbon::createFromFormat('Y-m-d', $validated['from'])->startOfDay();
+        $to = Carbon::createFromFormat('Y-m-d', $validated['to'])->endOfDay();
+
+        if ($from->diffInDays($to) > 3660) {
+            throw ValidationException::withMessages(['to' => ['Please choose a range of 10 years or less.']]);
+        }
+
+        return [$from, $to];
+    }
+
+    // Stop spreadsheet apps treating text that starts with = + - @ as a formula.
+    private function csvSafe(?string $value): string
+    {
+        $value = (string) $value;
+
+        return $value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true) ? "'".$value : $value;
+    }
+
     public function index(Request $request)
     {
         $this->ensureCostsTableExists();
