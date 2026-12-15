@@ -6,7 +6,9 @@ use App\Models\Cost;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -70,6 +72,22 @@ class CostRangeExportTest extends TestCase
         $this->assertStringContainsString('"Has, a comma"', $csv);
         $this->assertStringContainsString(',Total,,50.00', $csv);
         $this->assertStringNotContainsString('Before range', $csv);
+    }
+
+    public function test_uploaded_receipt_downloads_with_original_filename(): void
+    {
+        Storage::fake('private');
+        $this->actingAsAdmin();
+
+        $costId = $this->post('/api/costs', [
+            'description' => 'Christmas decorations', 'amount' => 12, 'incurred_on' => '2026-12-11',
+            'receipt' => UploadedFile::fake()->image('IMG_0771.jpg', 800, 600),
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+
+        $response = $this->get("/api/costs/{$costId}/receipt")->assertOk();
+        $this->assertStringContainsString('IMG_0771.jpg', $response->headers->get('Content-Disposition'));
+
+        $this->get("/api/costs/cost-{$costId}/receipt")->assertNotFound();
     }
 
     public function test_range_rejects_to_date_before_from_date(): void

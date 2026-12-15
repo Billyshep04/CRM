@@ -6456,19 +6456,31 @@ async function handleCostSubmit(event) {
     }
 }
 
-async function downloadReceipt(id, filename) {
+function filenameFromDisposition(header) {
+    if (!header) return '';
+    const encoded = header.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
+    if (encoded) {
+        try { return decodeURIComponent(encoded[1].trim().replace(/^"|"$/g, '')); } catch (error) { /* fall through */ }
+    }
+    const plain = header.match(/filename\s*=\s*"?([^";]+)"?/i);
+    return plain ? plain[1].trim() : '';
+}
+
+async function downloadReceipt(id, fallbackName = `receipt-${id}`, statusElement = dom.costFormStatus) {
     try {
         const response = await api.get(`/api/costs/${id}/receipt`, { responseType: 'blob' });
-        const blobUrl = window.URL.createObjectURL(new Blob([response.data]));
+        const contentType = response.headers?.['content-type'] || response.data?.type || '';
+        const filename = filenameFromDisposition(response.headers?.['content-disposition']) || fallbackName;
+        const blobUrl = window.URL.createObjectURL(new Blob([response.data], contentType ? { type: contentType } : undefined));
         const link = document.createElement('a');
         link.href = blobUrl;
         link.download = filename;
         document.body.appendChild(link);
         link.click();
         link.remove();
-        window.URL.revokeObjectURL(blobUrl);
+        window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
     } catch (error) {
-        setFormStatus(dom.costFormStatus, 'Unable to download receipt.', true);
+        setFormStatus(statusElement, 'Unable to download receipt.', true);
     }
 }
 
@@ -10463,14 +10475,7 @@ if (dom.costsRangeTable) {
     dom.costsRangeTable.addEventListener('click', async (event) => {
         const button = event.target.closest('[data-range-receipt]');
         if (!button) return;
-        const id = Number(button.dataset.rangeReceipt);
-        try {
-            const response = await api.get(`/api/costs/${id}`);
-            const name = response?.data?.data?.receipt_file?.original_name || response?.data?.receipt_file?.original_name;
-            await downloadReceipt(id, name || `receipt-${id}`);
-        } catch (error) {
-            await downloadReceipt(id, `receipt-${id}`);
-        }
+        await downloadReceipt(Number(button.dataset.rangeReceipt), undefined, dom.costsRangeStatus);
     });
 }
 
