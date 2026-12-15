@@ -6373,12 +6373,54 @@ function resetCostForm() {
     setFormStatus(dom.costFormStatus, '');
 }
 
+const RECEIPT_IMAGE_MAX_BYTES = 1.5 * 1024 * 1024;
+const RECEIPT_IMAGE_MAX_DIMENSION = 2400;
+const RECEIPT_SERVER_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+// Phone photos/screenshots are often 10-25MB, well over the server's 5MB receipt limit.
+// Downscale and re-encode large (or unsupported, e.g. HEIC) images to JPEG before upload.
+async function prepareReceiptFile(file) {
+    if (!(file instanceof File) || !file.size || !file.type.startsWith('image/')) return file;
+    if (file.size <= RECEIPT_IMAGE_MAX_BYTES && RECEIPT_SERVER_TYPES.includes(file.type)) return file;
+
+    try {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, RECEIPT_IMAGE_MAX_DIMENSION / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close?.();
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+        if (!blob) return file;
+
+        const baseName = file.name.replace(/\.[^.]+$/, '') || 'receipt';
+        return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+    } catch (error) {
+        return file;
+    }
+}
+
 async function handleCostSubmit(event) {
     event.preventDefault();
     if (!dom.costForm) return;
 
     const formData = new FormData(dom.costForm);
     formData.set('is_recurring', '0');
+
+    const receipt = formData.get('receipt');
+    if (receipt instanceof File) {
+        if (!receipt.size) {
+            formData.delete('receipt');
+        } else {
+            const prepared = await prepareReceiptFile(receipt);
+            if (prepared !== receipt) formData.set('receipt', prepared, prepared.name);
+        }
+    }
 
     try {
         if (state.editing.cost) {
@@ -6396,7 +6438,7 @@ async function handleCostSubmit(event) {
         await loadCostMonths();
         resetCostForm();
     } catch (error) {
-        setFormStatus(dom.costFormStatus, 'Unable to save cost.', true);
+        setFormStatus(dom.costFormStatus, getErrorMessage(error, 'Unable to save cost.'), true);
     }
 }
 
