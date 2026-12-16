@@ -94,7 +94,7 @@ const dom = {
     financeRangePresets: document.getElementById('finance-range-presets'),
     financeRangeMetric: document.getElementById('finance-range-metric'),
     financeRangeSummary: document.getElementById('finance-range-summary'),
-    financeRangeExport: document.getElementById('finance-range-export'),
+    financeRangeExportButtons: document.querySelectorAll('[data-finance-export]'),
     financeRangeStatus: document.getElementById('finance-range-status'),
     financeRangeMonths: document.getElementById('finance-range-months'),
     financeRangeMonthsTitle: document.getElementById('finance-range-months-title'),
@@ -2057,14 +2057,14 @@ async function loadFinanceRange() {
     if (!range) return;
     state.financeRange = range;
     setFormStatus(dom.financeRangeStatus, 'Loading figures...');
-    if (dom.financeRangeExport) dom.financeRangeExport.disabled = true;
+    setFinanceExportButtons({ disabled: true });
 
     try {
         const response = await api.get(`/api/admin/stats/finance-range?${new URLSearchParams(range)}`);
         state.financeRangeReport = response?.data ?? null;
         setFormStatus(dom.financeRangeStatus, `Showing ${formatUkDate(range.from)} to ${formatUkDate(range.to)}.`);
         renderFinanceRange();
-        if (dom.financeRangeExport) dom.financeRangeExport.disabled = false;
+        setFinanceExportButtons({ disabled: false });
     } catch (error) {
         state.financeRangeReport = null;
         setFormStatus(dom.financeRangeStatus, getErrorMessage(error, 'Unable to load figures for those dates.'), true);
@@ -2168,11 +2168,17 @@ function setFinanceRangeMetric(metric) {
     renderFinanceRange();
 }
 
+function setFinanceExportButtons({ disabled, label }) {
+    dom.financeRangeExportButtons?.forEach((button) => {
+        button.disabled = disabled;
+        if (label) button.textContent = label;
+    });
+}
+
 async function exportFinanceRange() {
     const range = state.financeRange || getFinanceRange();
     if (!range) return;
-    const button = dom.financeRangeExport;
-    if (button) { button.disabled = true; button.textContent = 'Exporting...'; }
+    setFinanceExportButtons({ disabled: true, label: 'Exporting...' });
     try {
         const params = new URLSearchParams({ ...range, metric: state.financeRangeMetric });
         const response = await api.get(`/api/admin/stats/finance-range/export?${params}`, { responseType: 'blob' });
@@ -2188,7 +2194,7 @@ async function exportFinanceRange() {
     } catch (error) {
         setFormStatus(dom.financeRangeStatus, 'Unable to export figures.', true);
     } finally {
-        if (button) { button.disabled = false; button.textContent = 'Export spreadsheet'; }
+        setFinanceExportButtons({ disabled: false, label: 'Export spreadsheet' });
     }
 }
 
@@ -11086,7 +11092,7 @@ if (dom.financeRangeForm) {
 }
 [dom.financeRangeFrom, dom.financeRangeTo].forEach((input) => input?.addEventListener('change', () => {
     state.financeRange = null;
-    if (dom.financeRangeExport) dom.financeRangeExport.disabled = true;
+    setFinanceExportButtons({ disabled: true });
 }));
 if (dom.financeRangePresets) {
     dom.financeRangePresets.addEventListener('click', (event) => {
@@ -11108,7 +11114,7 @@ if (dom.financeRangeSummary) {
         if (tile) setFinanceRangeMetric(tile.dataset.financeMetric);
     });
 }
-if (dom.financeRangeExport) dom.financeRangeExport.addEventListener('click', exportFinanceRange);
+dom.financeRangeExportButtons?.forEach((button) => button.addEventListener('click', exportFinanceRange));
 
 if (dom.monthlyFinanceRefresh) {
     dom.monthlyFinanceRefresh.addEventListener('click', () => { loadMonthlyFinance(); if (state.financeRange) loadFinanceRange(); });

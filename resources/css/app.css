@@ -1547,6 +1547,17 @@ body[data-role="admin"] .admin-inline-only {
     background: var(--accent);
 }
 
+.finance-range-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+}
+
 .finance-range-bar.is-negative {
     background: #ef4444;
 }
