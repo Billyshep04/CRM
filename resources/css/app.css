@@ -1468,6 +1468,89 @@ body[data-role="admin"] .admin-inline-only {
     color: var(--text);
 }
 
+.finance-range-metric-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.finance-range-metric-label {
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.finance-range-summary {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.finance-range-summary > button {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: var(--bg-muted);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.finance-range-summary > button:hover {
+    border-color: var(--border);
+}
+
+.finance-range-summary > button.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.finance-range-summary > button.active span {
+    color: var(--accent);
+}
+
+.finance-range-card .is-negative {
+    color: #ef4444;
+}
+
+.finance-range-section-title {
+    margin: 16px 0 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.table-row.finance-range-months {
+    grid-template-columns: minmax(140px, 1.2fr) minmax(100px, 0.7fr) minmax(0, 1.6fr);
+    align-items: center;
+}
+
+.table-row.finance-range-items {
+    grid-template-columns: 0.8fr 1.4fr 1.6fr 0.8fr;
+}
+
+.finance-range-bar-cell {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+}
+
+.finance-range-bar {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+}
+
+.finance-range-bar.is-negative {
+    background: #ef4444;
+}
+
 #costs-range-status {
     min-height: 18px;
     margin-bottom: 8px;
@@ -1481,6 +1564,10 @@ body[data-role="admin"] .admin-inline-only {
 
     .costs-range-controls .btn {
         grid-column: 1 / -1;
+    }
+
+    .finance-range-summary {
+        grid-template-columns: 1fr 1fr;
     }
 }
 
@@ -2535,6 +2622,14 @@ body[data-role="staff"] .staff-member-only {
     #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(3) { --cell-label: "Type"; }
     #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(4) { --cell-label: "Amount"; }
     #costs-range-table .table-row.costs-range:not(.table-empty) > span:nth-child(5) { --cell-label: "Receipt"; }
+
+    #finance-range-months .table-row.finance-range-months:not(.table-empty) > span:nth-child(1) { --cell-label: "Month"; }
+    #finance-range-months .table-row.finance-range-months:not(.table-empty) > span:nth-child(2) { --cell-label: "Amount"; }
+    #finance-range-months .table-row.finance-range-months:not(.table-empty) > span.finance-range-bar-cell { display: none; }
+    #finance-range-items .table-row.finance-range-items:not(.table-empty) > span:nth-child(1) { --cell-label: "Date"; }
+    #finance-range-items .table-row.finance-range-items:not(.table-empty) > span:nth-child(2) { --cell-label: "Item"; }
+    #finance-range-items .table-row.finance-range-items:not(.table-empty) > span:nth-child(3) { --cell-label: "Detail"; }
+    #finance-range-items .table-row.finance-range-items:not(.table-empty) > span:nth-child(4) { --cell-label: "Amount"; }
 
     #staff-users-table .table-row.staff-users:not(.table-empty) > span:nth-child(3) {
         --cell-label: "Created";

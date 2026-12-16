@@ -11,6 +11,8 @@ use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class StatsController extends Controller
 {
@@ -104,6 +106,161 @@ class StatsController extends Controller
             'selected_month' => $endMonth->toDateString(),
             'months' => $months,
         ]);
+    }
+
+    public const FINANCE_METRICS = ['revenue', 'costs', 'profit', 'tax', 'owed'];
+
+    public function financeRange(Request $request): JsonResponse
+    {
+        [$from, $to] = $this->validatedFinanceRange($request);
+
+        return response()->json($this->buildFinanceRange($from, $to));
+    }
+
+    public function financeRangeExport(Request $request): StreamedResponse
+    {
+        [$from, $to] = $this->validatedFinanceRange($request);
+        $metric = in_array($request->query('metric'), self::FINANCE_METRICS, true) ? $request->query('metric') : 'profit';
+        $report = $this->buildFinanceRange($from, $to);
+        $money = static fn ($value): string => number_format((float) $value, 2, '.', '');
+        $date = static fn (?string $value): string => $value ? Carbon::parse($value)->format('d/m/Y') : '';
+        $safe = static function ($value): string {
+            $value = (string) $value;
+
+            return $value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true) ? "'".$value : $value;
+        };
+        $filename = sprintf('webstamp-finance-%s-%s-to-%s.csv', $metric, $from->toDateString(), $to->toDateString());
+
+        return response()->streamDownload(function () use ($report, $metric, $money, $date, $safe, $from, $to) {
+            $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF");
+            fputcsv($out, ['Finance report '.$from->format('d/m/Y').' to '.$to->format('d/m/Y')]);
+            fputcsv($out, []);
+
+            fputcsv($out, ['Summary', 'Amount (GBP)']);
+            fputcsv($out, ['Revenue (invoices paid)', $money($report['totals']['revenue'])]);
+            fputcsv($out, ['Costs', $money($report['totals']['costs'])]);
+            fputcsv($out, ['Profit', $money($report['totals']['profit'])]);
+            fputcsv($out, ['Tax (20% of profit)', $money($report['totals']['tax'])]);
+            fputcsv($out, ['Owed (overdue unpaid invoices)', $money($report['totals']['owed'])]);
+            fputcsv($out, []);
+
+            fputcsv($out, ['Month', 'From', 'To', 'Revenue', 'Costs', 'Profit', 'Tax', 'Owed']);
+            foreach ($report['months'] as $month) {
+                fputcsv($out, [$month['label'], $date($month['from']), $date($month['to']), $money($month['revenue']), $money($month['costs']), $money($month['profit']), $money($month['tax']), $money($month['owed'])]);
+            }
+            fputcsv($out, ['Total', '', '', $money($report['totals']['revenue']), $money($report['totals']['costs']), $money($report['totals']['profit']), $money($report['totals']['tax']), $money($report['totals']['owed'])]);
+
+            if (in_array($metric, ['revenue', 'profit', 'tax'], true)) {
+                fputcsv($out, []);
+                fputcsv($out, ['Invoices paid']);
+                fputcsv($out, ['Date paid', 'Invoice', 'Customer', 'Amount (GBP)']);
+                foreach ($report['invoices_paid'] as $invoice) {
+                    fputcsv($out, [$date($invoice['date']), $safe($invoice['invoice_number']), $safe($invoice['customer']), $money($invoice['amount'])]);
+                }
+            }
+            if (in_array($metric, ['costs', 'profit', 'tax'], true)) {
+                fputcsv($out, []);
+                fputcsv($out, ['Costs']);
+                fputcsv($out, ['Date', 'Description', 'Type', 'Amount (GBP)', 'Notes']);
+                foreach ($report['costs'] as $cost) {
+                    fputcsv($out, [$date($cost['incurred_on']), $safe($cost['description']), $cost['entry_type'] === 'recurring' ? 'Recurring' : 'One-off', $money($cost['amount']), $safe($cost['notes'])]);
+                }
+            }
+            if ($metric === 'owed') {
+                fputcsv($out, []);
+                fputcsv($out, ['Overdue unpaid invoices']);
+                fputcsv($out, ['Due date', 'Invoice', 'Customer', 'Amount (GBP)']);
+                foreach ($report['invoices_owed'] as $invoice) {
+                    fputcsv($out, [$date($invoice['date']), $safe($invoice['invoice_number']), $safe($invoice['customer']), $money($invoice['amount'])]);
+                }
+            }
+            fclose($out);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    /** @return array{0: Carbon, 1: Carbon} */
+    private function validatedFinanceRange(Request $request): array
+    {
+        $validated = $request->validate([
+            'from' => ['required', 'date_format:Y-m-d'],
+            'to' => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
+        ]);
+        $from = Carbon::createFromFormat('Y-m-d', $validated['from'], config('app.timezone'))->startOfDay();
+        $to = Carbon::createFromFormat('Y-m-d', $validated['to'], config('app.timezone'))->endOfDay();
+
+        if ($from->diffInDays($to) > 3660) {
+            throw ValidationException::withMessages(['to' => ['Please choose a range of 10 years or less.']]);
+        }
+
+        return [$from, $to];
+    }
+
+    private function buildFinanceRange(Carbon $from, Carbon $to): array
+    {
+        $months = [];
+        $cursor = $from->copy()->startOfMonth();
+        while ($cursor->lte($to)) {
+            $periodStart = $cursor->copy()->max($from);
+            $periodEnd = $cursor->copy()->endOfMonth()->min($to);
+            $revenue = $this->calculatePaidInvoicesTotalForRange($periodStart, $periodEnd);
+            $costs = $this->calculateCostsTotalForRange($periodStart, $periodEnd);
+            $profit = $revenue - $costs;
+
+            $months[] = [
+                'month' => $cursor->format('Y-m'),
+                'label' => $cursor->format('F Y'),
+                'from' => $periodStart->toDateString(),
+                'to' => $periodEnd->toDateString(),
+                'partial' => ! $periodStart->isSameDay($cursor) || ! $periodEnd->isSameDay($cursor->copy()->endOfMonth()),
+                'revenue' => round($revenue, 2),
+                'costs' => round($costs, 2),
+                'profit' => round($profit, 2),
+                'tax' => round($profit * 0.2, 2),
+                'owed' => round($this->calculateOwedTotalForRange($periodStart, $periodEnd), 2),
+            ];
+            $cursor->addMonthNoOverflow()->startOfMonth();
+        }
+
+        $totals = [];
+        foreach (self::FINANCE_METRICS as $metric) {
+            $totals[$metric] = round(collect($months)->sum($metric), 2);
+        }
+
+        $invoiceRow = static fn (Invoice $invoice, $date): array => [
+            'id' => $invoice->id,
+            'invoice_number' => $invoice->invoice_number,
+            'customer' => $invoice->customer?->name,
+            'date' => $date ? Carbon::parse($date)->toDateString() : null,
+            'amount' => round((float) $invoice->total, 2),
+        ];
+
+        $invoicesPaid = Invoice::query()->with('customer:id,name')
+            ->where('status', 'paid')
+            ->whereBetween('paid_at', [$from, $to])
+            ->orderBy('paid_at')
+            ->get()
+            ->map(fn (Invoice $invoice) => $invoiceRow($invoice, $invoice->paid_at))
+            ->all();
+
+        $invoicesOwed = Invoice::query()->with('customer:id,name')
+            ->where('status', '!=', 'paid')
+            ->whereDate('due_date', '<', today())
+            ->whereBetween('due_date', [$from->toDateString(), $to->toDateString()])
+            ->orderBy('due_date')
+            ->get()
+            ->map(fn (Invoice $invoice) => $invoiceRow($invoice, $invoice->due_date))
+            ->all();
+
+        return [
+            'from' => $from->toDateString(),
+            'to' => $to->toDateString(),
+            'totals' => $totals,
+            'months' => $months,
+            'invoices_paid' => $invoicesPaid,
+            'invoices_owed' => $invoicesOwed,
+            'costs' => $this->recurringCosts->entriesForRange($from, $to),
+        ];
     }
 
     public function weeklyProfit(Request $request): JsonResponse

@@ -495,6 +495,55 @@
                                     </label>
                                 </div>
                             </div>
+
+                            <div class="card wide finance-range-card">
+                                <div class="card-header">
+                                    <div><div class="card-title">Finance by date range</div><div class="card-subtitle">Pick any dates and choose what to look at: revenue, costs, profit, tax or money owed.</div></div>
+                                    <button class="btn btn-primary" id="finance-range-export" type="button" disabled>Export spreadsheet</button>
+                                </div>
+                                <form class="costs-range-controls" id="finance-range-form">
+                                    <label class="field"><span>From</span><input type="date" id="finance-range-from" required></label>
+                                    <label class="field"><span>To</span><input type="date" id="finance-range-to" required></label>
+                                    <button class="btn btn-outline" type="submit">Show</button>
+                                </form>
+                                <div class="costs-range-presets" id="finance-range-presets">
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="this-month">This month</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="last-month">Last month</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="last-3-months">Last 3 months</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="tax-year">This tax year</button>
+                                    <button type="button" class="btn btn-outline btn-small" data-range-preset="last-tax-year">Last tax year</button>
+                                </div>
+                                <div class="finance-range-metric-row">
+                                    <span class="finance-range-metric-label">Showing</span>
+                                    <div class="segmented" role="radiogroup" aria-label="Finance figure to show" id="finance-range-metric">
+                                        <label><input type="radio" name="finance-range-metric" value="revenue"><span>Revenue</span></label>
+                                        <label><input type="radio" name="finance-range-metric" value="costs"><span>Costs</span></label>
+                                        <label><input type="radio" name="finance-range-metric" value="profit" checked><span>Profit</span></label>
+                                        <label><input type="radio" name="finance-range-metric" value="tax"><span>Tax</span></label>
+                                        <label><input type="radio" name="finance-range-metric" value="owed"><span>Owed</span></label>
+                                    </div>
+                                </div>
+                                <div class="costs-range-summary finance-range-summary" id="finance-range-summary">
+                                    <button type="button" data-finance-metric="revenue"><span>Revenue</span><strong id="finance-range-revenue">--</strong></button>
+                                    <button type="button" data-finance-metric="costs"><span>Costs</span><strong id="finance-range-costs">--</strong></button>
+                                    <button type="button" data-finance-metric="profit"><span>Profit</span><strong id="finance-range-profit">--</strong></button>
+                                    <button type="button" data-finance-metric="tax"><span>Tax (20% of profit)</span><strong id="finance-range-tax">--</strong></button>
+                                    <button type="button" data-finance-metric="owed"><span>Owed</span><strong id="finance-range-owed">--</strong></button>
+                                </div>
+                                <div id="finance-range-status" class="form-hint"></div>
+
+                                <div class="finance-range-section-title" id="finance-range-months-title">Month by month</div>
+                                <div class="table" id="finance-range-months">
+                                    <div class="table-row table-header finance-range-months"><span>Month</span><span>Amount</span><span></span></div>
+                                    <div class="table-row table-empty finance-range-months"><span>Choose dates to see figures.</span><span></span><span></span></div>
+                                </div>
+
+                                <div class="finance-range-section-title" id="finance-range-items-title">Transactions</div>
+                                <div class="table" id="finance-range-items">
+                                    <div class="table-row table-header finance-range-items"><span>Date</span><span>Item</span><span>Detail</span><span>Amount</span></div>
+                                    <div class="table-row table-empty finance-range-items"><span>Choose dates to see transactions.</span><span></span><span></span><span></span></div>
+                                </div>
+                            </div>
                         </div>
                     </section>
                 </section>
