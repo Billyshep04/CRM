@@ -3,12 +3,15 @@
 namespace App\Http\Controllers;
 
 use App\Models\RecurringCost;
+use App\Services\Costs\RecurringCostService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 class RecurringCostController extends Controller
 {
+    public function __construct(private readonly RecurringCostService $costs) {}
+
     public function index()
     {
         return response()->json(['data' => RecurringCost::query()->with('rates')->orderBy('description')->get()->map(fn ($cost) => $this->present($cost))->values()]);
@@ -35,14 +38,19 @@ class RecurringCostController extends Controller
             'description' => ['sometimes', 'required', 'string'], 'frequency' => ['sometimes', Rule::in(['monthly', 'annual'])],
             'notes' => ['nullable', 'string'], 'amount' => ['sometimes', 'numeric', 'min:0'], 'effective_from' => ['required_with:amount', 'date'],
         ]);
-        $recurringCost->update(collect($data)->only(['description', 'frequency', 'notes'])->all());
+        $effective = null;
         if (array_key_exists('amount', $data)) {
             $effective = Carbon::parse($data['effective_from'])->startOfMonth();
             if ($effective->lt(now()->startOfMonth())) {
                 abort(422, 'A new recurring price cannot start in a previous month.');
             }
+        }
+        $recurringCost->update(collect($data)->only(['description', 'frequency', 'notes'])->all());
+        if ($effective) {
             $recurringCost->rates()->updateOrCreate(['effective_from' => $effective->toDateString()], ['amount' => $data['amount']]);
         }
+        // Update saved months that have not been edited by hand. Earlier months are left alone.
+        $this->costs->syncSavedOccurrences($recurringCost->fresh('rates'), $effective ?? now()->startOfMonth());
 
         return response()->json(['data' => $this->present($recurringCost->fresh('rates'))]);
     }
@@ -52,12 +60,14 @@ class RecurringCostController extends Controller
         $data = $request->validate(['ends_on' => ['nullable', 'date']]);
         $endsOn = isset($data['ends_on']) ? Carbon::parse($data['ends_on'])->endOfMonth() : now()->endOfMonth();
         $recurringCost->update(['active' => false, 'ends_on' => $endsOn->toDateString()]);
+        $this->costs->removeSavedOccurrences($recurringCost, $endsOn);
 
         return response()->json(['message' => 'Recurring cost stopped. Previous monthly costs have been preserved.']);
     }
 
     public function forceDestroy(RecurringCost $recurringCost)
     {
+        $this->costs->removeSavedOccurrences($recurringCost, null, includeEdited: true);
         $recurringCost->delete();
 
         return response()->json(['message' => 'Recurring cost deleted.']);

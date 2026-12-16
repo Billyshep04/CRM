@@ -233,6 +233,12 @@ class CostController extends Controller
             }
         }
 
+        // A month generated from a recurring schedule that is edited by hand keeps its own
+        // values, so later schedule changes no longer overwrite it.
+        if ($cost->recurring_cost_id && array_intersect(array_keys($validated), ['description', 'amount', 'incurred_on', 'notes', 'receipt_file_id'])) {
+            $validated['manually_edited'] = true;
+        }
+
         $cost->update($validated);
 
         if ($receiptFileId) {

@@ -24,16 +24,26 @@ class Cost extends Model
         'notes',
         'receipt_file_id',
         'created_by_user_id',
+        'recurring_cost_id',
+        'recurring_occurrence_on',
+        'manually_edited',
     ];
 
     protected $casts = [
         'incurred_on' => 'date',
         'is_recurring' => 'boolean',
+        'recurring_occurrence_on' => 'date',
+        'manually_edited' => 'boolean',
     ];
 
     public function receiptFile(): BelongsTo
     {
         return $this->belongsTo(StoredFile::class, 'receipt_file_id');
+    }
+
+    public function recurringCost(): BelongsTo
+    {
+        return $this->belongsTo(RecurringCost::class);
     }
 
     public function createdBy(): BelongsTo

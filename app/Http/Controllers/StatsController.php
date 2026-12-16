@@ -332,6 +332,7 @@ class StatsController extends Controller
                 $selectColumns[] = 'recurring_frequency';
             }
 
+            $this->recurringCosts->materializeDueOccurrences();
             $costs = Cost::query()
                 ->whereDate('incurred_on', '<=', $endOfYear->toDateString())
                 ->get($selectColumns);

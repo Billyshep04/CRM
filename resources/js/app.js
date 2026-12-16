@@ -6561,7 +6561,17 @@ function renderCosts() {
         const receiptButton = cost.receipt_file_id && cost.cost_id
             ? `<button class="btn btn-outline btn-small" data-action="receipt" data-id="${cost.cost_id}">Download</button>`
             : '<span class="muted">—</span>';
-        const costType = cost.entry_type === 'recurring' ? 'Recurring' : 'One-off';
+        const costType = cost.entry_type === 'recurring'
+            ? (cost.manually_edited ? 'Recurring (edited)' : 'Recurring')
+            : 'One-off';
+        let actions = '';
+        if (cost.editable && cost.cost_id) {
+            actions = `<button class="btn btn-outline btn-small" data-action="edit" data-id="${cost.cost_id}">Edit</button><button class="btn btn-outline btn-small" data-action="delete" data-id="${cost.cost_id}" data-month="${cost.recurring_cost_id ? '1' : ''}">Delete</button>`;
+        } else if (cost.recurring_cost_id) {
+            actions = `<button class="btn btn-outline btn-small" data-action="edit-recurring" data-id="${cost.recurring_cost_id}">Edit schedule</button><button class="btn btn-outline btn-small" data-action="delete-recurring" data-id="${cost.recurring_cost_id}">Delete</button>`;
+        } else if (cost.cost_id) {
+            actions = `<button class="btn btn-outline btn-small" data-action="delete" data-id="${cost.cost_id}" data-recurring="1">Delete</button>`;
+        }
 
         row.innerHTML = `
             <span>${formatDate(cost.incurred_on)}</span>
@@ -6569,11 +6579,7 @@ function renderCosts() {
             <span>${formatCurrency(Number(cost.amount))}</span>
             <span>${escapeHtml(costType)}</span>
             <span>${receiptButton}</span>
-            <div class="row-actions">
-                ${cost.recurring_cost_id
-                    ? `<button class="btn btn-outline btn-small" data-action="edit-recurring" data-id="${cost.recurring_cost_id}">Edit schedule</button><button class="btn btn-outline btn-small" data-action="delete-recurring" data-id="${cost.recurring_cost_id}">Delete</button>`
-                    : `${cost.entry_type === 'one_off' ? `<button class="btn btn-outline btn-small" data-action="edit" data-id="${cost.cost_id}">Edit</button>` : ''}<button class="btn btn-outline btn-small" data-action="delete" data-id="${cost.cost_id}" data-recurring="${cost.entry_type === 'recurring' ? '1' : ''}">Delete</button>`}
-            </div>
+            <div class="row-actions">${actions}</div>
         `;
         dom.costsTable.appendChild(row);
     });
@@ -6825,14 +6831,23 @@ async function handleCostAction(event) {
 
     if (action === 'edit' && cost) {
         state.editing.cost = id;
-        if (dom.costFormTitle) dom.costFormTitle.textContent = 'Edit cost';
+        const isScheduleMonth = Boolean(cost.recurring_cost_id);
+        if (dom.costFormTitle) {
+            dom.costFormTitle.textContent = isScheduleMonth
+                ? `Edit ${formatMonth(cost.incurred_on)} payment`
+                : 'Edit cost';
+        }
         dom.costForm.querySelector('input[name="id"]').value = cost.id;
         dom.costForm.querySelector('textarea[name="description"]').value = cost.description || '';
         dom.costForm.querySelector('input[name="amount"]').value = cost.amount || '';
         dom.costForm.querySelector('input[name="incurred_on"]').value = formatDateInput(cost.incurred_on) || '';
         dom.costForm.querySelector('textarea[name="notes"]').value = cost.notes || '';
         dom.costForm.querySelector('input[name="receipt"]').value = '';
-        setFormStatus(dom.costFormStatus, 'Editing cost.');
+        setFormStatus(dom.costFormStatus, isScheduleMonth
+            ? 'Changes only apply to this month. Other months and the recurring schedule stay the same.'
+            : 'Editing cost.');
+        dom.costForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        dom.costForm.querySelector('input[name="amount"]')?.focus({ preventScroll: true });
     }
 
     if (action === 'receipt' && cost && cost.receipt_file_id) {
@@ -6841,9 +6856,11 @@ async function handleCostAction(event) {
     }
 
     if (action === 'delete' && id) {
-        const message = actionButton.dataset.recurring
-            ? 'Delete this recurring cost? It will be removed from every month, including past months.'
-            : 'Delete this cost?';
+        const message = actionButton.dataset.month
+            ? `Delete this month's ${cost?.description ? `"${cost.description}" ` : ''}payment? Other months and the recurring schedule are not affected.`
+            : actionButton.dataset.recurring
+                ? 'Delete this recurring cost? It will be removed from every month, including past months.'
+                : 'Delete this cost?';
         if (!window.confirm(message)) return;
         try {
             await api.delete(`/api/costs/${id}`);
