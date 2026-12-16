@@ -499,7 +499,7 @@
                             <div class="card wide finance-range-card">
                                 <div class="card-header">
                                     <div><div class="card-title">Finance by date range</div><div class="card-subtitle">Pick any dates and choose what to look at: revenue, costs, profit, tax or money owed.</div></div>
-                                    <button class="btn btn-primary" id="finance-range-export" type="button" disabled>Export spreadsheet</button>
+                                    <button class="btn btn-primary" id="finance-range-export" type="button" data-finance-export disabled>Export spreadsheet</button>
                                 </div>
                                 <form class="costs-range-controls" id="finance-range-form">
                                     <label class="field"><span>From</span><input type="date" id="finance-range-from" required></label>
@@ -542,6 +542,10 @@
                                 <div class="table" id="finance-range-items">
                                     <div class="table-row table-header finance-range-items"><span>Date</span><span>Item</span><span>Detail</span><span>Amount</span></div>
                                     <div class="table-row table-empty finance-range-items"><span>Choose dates to see transactions.</span><span></span><span></span><span></span></div>
+                                </div>
+                                <div class="finance-range-footer">
+                                    <span class="form-hint">Includes the totals, month-by-month figures and the transactions shown above.</span>
+                                    <button class="btn btn-primary" id="finance-range-export-bottom" type="button" data-finance-export disabled>Export spreadsheet</button>
                                 </div>
                             </div>
                         </div>
