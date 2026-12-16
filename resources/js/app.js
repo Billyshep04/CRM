@@ -88,6 +88,18 @@ const dom = {
     leadDetailBack: document.getElementById('lead-detail-back'),
     monthlyFinanceMonths: document.getElementById('monthly-finance-months'),
     monthlyFinanceRefresh: document.getElementById('monthly-finance-refresh'),
+    financeRangeForm: document.getElementById('finance-range-form'),
+    financeRangeFrom: document.getElementById('finance-range-from'),
+    financeRangeTo: document.getElementById('finance-range-to'),
+    financeRangePresets: document.getElementById('finance-range-presets'),
+    financeRangeMetric: document.getElementById('finance-range-metric'),
+    financeRangeSummary: document.getElementById('finance-range-summary'),
+    financeRangeExport: document.getElementById('finance-range-export'),
+    financeRangeStatus: document.getElementById('finance-range-status'),
+    financeRangeMonths: document.getElementById('finance-range-months'),
+    financeRangeMonthsTitle: document.getElementById('finance-range-months-title'),
+    financeRangeItems: document.getElementById('finance-range-items'),
+    financeRangeItemsTitle: document.getElementById('finance-range-items-title'),
     monthlyFinanceSelectedMonth: document.getElementById('monthly-finance-selected-month'),
     monthlyFinanceRevenue: document.getElementById('monthly-finance-revenue'),
     monthlyFinanceRevenueMeta: document.getElementById('monthly-finance-revenue-meta'),
@@ -576,6 +588,9 @@ const state = {
     costs: [],
     costsMonths: [],
     costsRange: null,
+    financeRange: null,
+    financeRangeReport: null,
+    financeRangeMetric: 'profit',
     costsRangeEntries: [],
     costsSelectedMonth: null,
     recurringCosts: [],
@@ -1039,6 +1054,7 @@ function setActiveView(view) {
     }
     if (view === 'monthly-finance' && state.role === 'admin') {
         loadMonthlyFinance();
+        initFinanceRange();
     }
     if (view === 'monthly-tasks' && state.role === 'staff') {
         loadMonthlyTasks();
@@ -2005,6 +2021,185 @@ function renderMonthlyFinanceMonths() {
         }
         dom.monthlyFinanceMonths.appendChild(button);
     });
+}
+
+const FINANCE_METRIC_LABELS = {
+    revenue: 'Revenue',
+    costs: 'Costs',
+    profit: 'Profit',
+    tax: 'Tax',
+    owed: 'Owed',
+};
+
+function getFinanceRange() {
+    const from = dom.financeRangeFrom?.value;
+    const to = dom.financeRangeTo?.value;
+    if (!from || !to) {
+        setFormStatus(dom.financeRangeStatus, 'Choose a from and to date.', true);
+        return null;
+    }
+    if (from > to) {
+        setFormStatus(dom.financeRangeStatus, 'The from date must be on or before the to date.', true);
+        return null;
+    }
+    return { from, to };
+}
+
+function renderFinanceRangeEmpty(table, rowClass, columns, message) {
+    if (!table) return;
+    resetTable(table);
+    table.insertAdjacentHTML('beforeend', `<div class="table-row table-empty ${rowClass}"><span>${escapeHtml(message)}</span>${'<span></span>'.repeat(columns - 1)}</div>`);
+}
+
+async function loadFinanceRange() {
+    if (state.role !== 'admin' || !dom.financeRangeMonths) return;
+    const range = getFinanceRange();
+    if (!range) return;
+    state.financeRange = range;
+    setFormStatus(dom.financeRangeStatus, 'Loading figures...');
+    if (dom.financeRangeExport) dom.financeRangeExport.disabled = true;
+
+    try {
+        const response = await api.get(`/api/admin/stats/finance-range?${new URLSearchParams(range)}`);
+        state.financeRangeReport = response?.data ?? null;
+        setFormStatus(dom.financeRangeStatus, `Showing ${formatUkDate(range.from)} to ${formatUkDate(range.to)}.`);
+        renderFinanceRange();
+        if (dom.financeRangeExport) dom.financeRangeExport.disabled = false;
+    } catch (error) {
+        state.financeRangeReport = null;
+        setFormStatus(dom.financeRangeStatus, getErrorMessage(error, 'Unable to load figures for those dates.'), true);
+        renderFinanceRangeEmpty(dom.financeRangeMonths, 'finance-range-months', 3, 'Unable to load figures.');
+        renderFinanceRangeEmpty(dom.financeRangeItems, 'finance-range-items', 4, 'Unable to load transactions.');
+    }
+}
+
+function financeRangeItems(report, metric) {
+    const invoicesPaid = (report.invoices_paid || []).map((invoice) => ({
+        date: invoice.date, item: invoice.invoice_number || `Invoice #${invoice.id}`,
+        detail: `Invoice paid${invoice.customer ? ` · ${invoice.customer}` : ''}`, amount: Number(invoice.amount || 0), direction: 'in',
+    }));
+    const costs = (report.costs || []).map((cost) => ({
+        date: cost.incurred_on, item: cost.description || 'Cost',
+        detail: cost.entry_type === 'recurring' ? 'Recurring cost' : 'One-off cost', amount: Number(cost.amount || 0), direction: 'out',
+    }));
+    const owed = (report.invoices_owed || []).map((invoice) => ({
+        date: invoice.date, item: invoice.invoice_number || `Invoice #${invoice.id}`,
+        detail: `Overdue${invoice.customer ? ` · ${invoice.customer}` : ''}`, amount: Number(invoice.amount || 0), direction: 'owed',
+    }));
+
+    if (metric === 'revenue') return invoicesPaid;
+    if (metric === 'costs') return costs;
+    if (metric === 'owed') return owed;
+    return [...invoicesPaid, ...costs].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+}
+
+function renderFinanceRange() {
+    const report = state.financeRangeReport;
+    const metric = state.financeRangeMetric;
+    const label = FINANCE_METRIC_LABELS[metric] || 'Profit';
+
+    dom.financeRangeMetric?.querySelectorAll('input[name="finance-range-metric"]').forEach((input) => {
+        input.checked = input.value === metric;
+    });
+    dom.financeRangeSummary?.querySelectorAll('[data-finance-metric]').forEach((tile) => {
+        tile.classList.toggle('active', tile.dataset.financeMetric === metric);
+    });
+    if (!report) return;
+
+    Object.keys(FINANCE_METRIC_LABELS).forEach((key) => {
+        const element = document.getElementById(`finance-range-${key}`);
+        if (element) {
+            const value = Number(report.totals?.[key] ?? 0);
+            element.textContent = formatCurrency(value);
+            element.classList.toggle('is-negative', value < 0);
+        }
+    });
+
+    if (dom.financeRangeMonthsTitle) dom.financeRangeMonthsTitle.textContent = `${label} month by month`;
+    const months = report.months || [];
+    if (!months.length) {
+        renderFinanceRangeEmpty(dom.financeRangeMonths, 'finance-range-months', 3, 'No months in this range.');
+    } else {
+        const largest = Math.max(...months.map((month) => Math.abs(Number(month[metric] || 0))), 0);
+        resetTable(dom.financeRangeMonths);
+        months.forEach((month) => {
+            const value = Number(month[metric] || 0);
+            const width = largest > 0 ? Math.max(Math.round((Math.abs(value) / largest) * 100), value ? 2 : 0) : 0;
+            const period = month.partial ? ` <small class="muted">(${escapeHtml(formatUkDate(month.from))} – ${escapeHtml(formatUkDate(month.to))})</small>` : '';
+            const row = document.createElement('div');
+            row.className = 'table-row finance-range-months';
+            row.innerHTML = `
+                <span>${escapeHtml(month.label)}${period}</span>
+                <span class="${value < 0 ? 'is-negative' : ''}">${formatCurrency(value)}</span>
+                <span class="finance-range-bar-cell"><span class="finance-range-bar${value < 0 ? ' is-negative' : ''}" style="width:${width}%"></span></span>
+            `;
+            dom.financeRangeMonths.appendChild(row);
+        });
+    }
+
+    const items = financeRangeItems(report, metric);
+    if (dom.financeRangeItemsTitle) {
+        const titles = { revenue: 'Invoices paid', costs: 'Costs', profit: 'Money in and out', tax: 'Money in and out (tax is 20% of the profit)', owed: 'Overdue unpaid invoices' };
+        dom.financeRangeItemsTitle.textContent = `${titles[metric] || 'Transactions'} (${items.length})`;
+    }
+    if (!items.length) {
+        renderFinanceRangeEmpty(dom.financeRangeItems, 'finance-range-items', 4, 'Nothing in this range.');
+        return;
+    }
+    resetTable(dom.financeRangeItems);
+    const showSign = metric === 'profit' || metric === 'tax';
+    items.forEach((entry) => {
+        const sign = showSign ? (entry.direction === 'out' ? '−' : '+') : '';
+        const row = document.createElement('div');
+        row.className = 'table-row finance-range-items';
+        row.innerHTML = `
+            <span>${escapeHtml(formatUkDate(entry.date))}</span>
+            <span>${escapeHtml(entry.item)}</span>
+            <span>${escapeHtml(entry.detail)}</span>
+            <span class="${showSign && entry.direction === 'out' ? 'is-negative' : ''}">${sign}${formatCurrency(entry.amount)}</span>
+        `;
+        dom.financeRangeItems.appendChild(row);
+    });
+}
+
+function setFinanceRangeMetric(metric) {
+    if (!FINANCE_METRIC_LABELS[metric]) return;
+    state.financeRangeMetric = metric;
+    renderFinanceRange();
+}
+
+async function exportFinanceRange() {
+    const range = state.financeRange || getFinanceRange();
+    if (!range) return;
+    const button = dom.financeRangeExport;
+    if (button) { button.disabled = true; button.textContent = 'Exporting...'; }
+    try {
+        const params = new URLSearchParams({ ...range, metric: state.financeRangeMetric });
+        const response = await api.get(`/api/admin/stats/finance-range/export?${params}`, { responseType: 'blob' });
+        const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = filenameFromDisposition(response.headers?.['content-disposition'])
+            || `webstamp-finance-${state.financeRangeMetric}-${range.from}-to-${range.to}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+    } catch (error) {
+        setFormStatus(dom.financeRangeStatus, 'Unable to export figures.', true);
+    } finally {
+        if (button) { button.disabled = false; button.textContent = 'Export spreadsheet'; }
+    }
+}
+
+function initFinanceRange() {
+    if (!dom.financeRangeFrom || !dom.financeRangeTo) return;
+    if (!dom.financeRangeFrom.value || !dom.financeRangeTo.value) {
+        const [from, to] = costRangePreset('this-month');
+        dom.financeRangeFrom.value = toIsoDate(from);
+        dom.financeRangeTo.value = toIsoDate(to);
+    }
+    loadFinanceRange();
 }
 
 async function loadMonthlyFinance() {
@@ -10886,8 +11081,37 @@ if (dom.monthlyFinanceMonths) {
     });
 }
 
+if (dom.financeRangeForm) {
+    dom.financeRangeForm.addEventListener('submit', (event) => { event.preventDefault(); loadFinanceRange(); });
+}
+[dom.financeRangeFrom, dom.financeRangeTo].forEach((input) => input?.addEventListener('change', () => {
+    state.financeRange = null;
+    if (dom.financeRangeExport) dom.financeRangeExport.disabled = true;
+}));
+if (dom.financeRangePresets) {
+    dom.financeRangePresets.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-range-preset]');
+        if (!button) return;
+        const range = costRangePreset(button.dataset.rangePreset);
+        if (!range) return;
+        dom.financeRangeFrom.value = toIsoDate(range[0]);
+        dom.financeRangeTo.value = toIsoDate(range[1]);
+        loadFinanceRange();
+    });
+}
+if (dom.financeRangeMetric) {
+    dom.financeRangeMetric.addEventListener('change', (event) => setFinanceRangeMetric(event.target.value));
+}
+if (dom.financeRangeSummary) {
+    dom.financeRangeSummary.addEventListener('click', (event) => {
+        const tile = event.target.closest('[data-finance-metric]');
+        if (tile) setFinanceRangeMetric(tile.dataset.financeMetric);
+    });
+}
+if (dom.financeRangeExport) dom.financeRangeExport.addEventListener('click', exportFinanceRange);
+
 if (dom.monthlyFinanceRefresh) {
-    dom.monthlyFinanceRefresh.addEventListener('click', loadMonthlyFinance);
+    dom.monthlyFinanceRefresh.addEventListener('click', () => { loadMonthlyFinance(); if (state.financeRange) loadFinanceRange(); });
 }
 
 if (dom.monthlyTasksMonths) {

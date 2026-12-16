@@ -206,6 +206,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('admin/staff-users', [AdminStaffUserController::class, 'store']);
         Route::get('admin/staff-task-summary', [TaskController::class, 'staffSummary']);
         Route::get('admin/stats/monthly-finance', [StatsController::class, 'monthlyFinance']);
+        Route::get('admin/stats/finance-range', [StatsController::class, 'financeRange']);
+        Route::get('admin/stats/finance-range/export', [StatsController::class, 'financeRangeExport']);
         Route::get('admin/invoice-settings', [AdminInvoiceSettingController::class, 'show']);
         Route::put('admin/invoice-settings', [AdminInvoiceSettingController::class, 'update']);
         Route::get('admin/mail-settings', [AdminMailSettingController::class, 'show']);
