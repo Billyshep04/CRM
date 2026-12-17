@@ -92,6 +92,7 @@ class WebsiteStatusSnapshot
                 'checked_at' => $performanceAt,
                 'stale' => $performanceStale,
             ],
+            'response_times' => $this->responseTimes($checks),
             'maintenance' => $website->isCustomCode() ? [
                 'status' => ! is_array($cms) ? 'unknown' : ($cmsCritical ? 'attention' : ($cmsWarnings ? 'setup' : 'current')),
                 'label' => ! is_array($cms) ? 'Status temporarily unavailable' : ($cmsCritical ? 'Attention required' : ($cmsWarnings ? 'Setup incomplete' : 'All set')),
@@ -139,6 +140,20 @@ class WebsiteStatusSnapshot
                 'performance' => $this->diagnostic($performanceAt, $performanceStale, $performanceScore !== null ? 'connected' : 'not_configured'),
                 'backups' => $this->diagnostic($backupAt, $backupStale, $backup ? $backupStatus : 'unavailable'),
             ],
+        ];
+    }
+
+    /** Average response time over the last 7 days, with one average per day for the trend line. */
+    private function responseTimes(Collection $checks): array
+    {
+        $recent = $checks->filter(fn (WebsiteHealthCheck $check) => $check->uptime_status === 'online' && $check->response_time_ms !== null && $check->checked_at->gte(now()->subDays(7)));
+
+        return [
+            'average_ms_7d' => $recent->isEmpty() ? null : (int) round($recent->avg('response_time_ms')),
+            'daily' => $recent->sortBy('checked_at')
+                ->groupBy(fn (WebsiteHealthCheck $check) => $check->checked_at->toDateString())
+                ->map(fn (Collection $day, string $date) => ['date' => $date, 'average_ms' => (int) round($day->avg('response_time_ms'))])
+                ->values()->all(),
         ];
     }
 

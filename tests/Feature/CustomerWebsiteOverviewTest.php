@@ -110,6 +110,29 @@ class CustomerWebsiteOverviewTest extends TestCase
         $this->assertStringNotContainsString('never-return-me', $response->getContent());
     }
 
+    public function test_staff_snapshot_averages_response_times_over_the_last_seven_days(): void
+    {
+        $customer = \App\Models\Customer::create(['name' => 'Trend Co', 'email' => 'trend@example.test', 'billing_address' => '1 Test Road']);
+        $website = \App\Models\Website::create(['customer_id' => $customer->id, 'name' => 'Trend', 'domain' => 'trend.example', 'login_url' => 'https://trend.example/']);
+        $snapshot = fn () => app(\App\Services\Websites\WebsiteStatusSnapshot::class)->for($website)['response_times'];
+        $this->assertSame(['average_ms_7d' => null, 'daily' => []], $snapshot());
+
+        $today = now()->startOfDay()->addHours(12);
+        $this->travelTo($today);
+        foreach ([[0, 'online', 100], [0, 'online', 300], [1, 'online', 500], [1, 'offline', 9000], [10, 'online', 7000]] as [$days, $status, $ms]) {
+            \App\Models\WebsiteHealthCheck::create(['website_id' => $website->id, 'checked_at' => $today->copy()->subDays($days), 'check_type' => 'http', 'uptime_status' => $status, 'response_time_ms' => $ms, 'overall_status' => 'healthy']);
+        }
+
+        // Failed checks and anything older than a week are left out.
+        $this->assertSame([
+            'average_ms_7d' => 300,
+            'daily' => [
+                ['date' => $today->copy()->subDay()->toDateString(), 'average_ms' => 500],
+                ['date' => $today->toDateString(), 'average_ms' => 200],
+            ],
+        ], $snapshot());
+    }
+
     private function portalWebsite(array $attributes = []): array
     {
         $user = $this->user('customer');

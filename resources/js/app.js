@@ -265,8 +265,11 @@ const dom = {
     hostingAccountsList: document.getElementById('hosting-accounts-list'),
     websiteDetailTitle: document.getElementById('website-detail-title'),
     websiteDetailDomain: document.getElementById('website-detail-domain'),
-    websiteDetailStatusBand: document.getElementById('website-detail-status-band'),
-    websiteDetailSummary: document.getElementById('website-detail-summary'),
+    websiteDetailEnvironment: document.getElementById('website-detail-environment'),
+    websiteDetailStatus: document.getElementById('website-detail-status'),
+    websiteDetailActions: document.getElementById('website-detail-actions'),
+    websiteDetailOpenIssues: document.getElementById('website-detail-open-issues'),
+    websiteDetailIssueCount: document.getElementById('website-detail-issue-count'),
     websiteDetailOverview: document.getElementById('website-detail-overview'),
     websiteDetailDataSources: document.getElementById('website-detail-data-sources'),
     websiteDetailHealth: document.getElementById('website-detail-health'),
@@ -814,7 +817,7 @@ const viewMeta = {
         title: 'Customer overview',
         subtitle: 'Jobs, subscriptions, and websites for this customer.',
     },
-    'website-detail': { title: 'Website overview', subtitle: 'Health, hosting, maintenance and activity.' },
+    'website-detail': { title: 'Website overview', subtitle: 'Health, enquiries, setup and activity for one website.' },
     portal: {
         title: 'Customer Portal',
         subtitle: 'Review invoices and quick-login links.',
@@ -2770,9 +2773,12 @@ function closeWebsiteEditModal() {
 }
 
 function openWebsiteEditModal(websiteId) {
-    const website = state.managedWebsites.find((item) => Number(item.id) === Number(websiteId));
+    const viewing = state.view === 'website-detail' && Number(state.currentWebsite?.id) === Number(websiteId) && state.currentWebsite.name ? state.currentWebsite : null;
+    const website = viewing || state.managedWebsites.find((item) => Number(item.id) === Number(websiteId));
     if (!website || !dom.websiteEditForm || !dom.websiteEditModal) return;
-    const customers = state.customerOptions.length ? state.customerOptions : state.customers;
+    const customers = [...((state.customerOptions.length ? state.customerOptions : state.customers) || [])];
+    // Opened straight from a link, the customer list may not be loaded yet: always keep the current customer selectable.
+    if (website.customer?.id && !customers.some((customer) => Number(customer.id) === Number(website.customer.id))) customers.unshift(website.customer);
     const form = dom.websiteEditForm;
     form.elements.customer_id.innerHTML = '<option value="">Select customer</option>' + customers.map((customer) => `<option value="${customer.id}">${escapeHtml(customer.name)}</option>`).join('');
     form.elements.id.value = website.id;
@@ -2825,8 +2831,10 @@ async function handleWebsiteEditSubmit(event) {
             google_analytics_dashboard_url: String(data.get('google_analytics_dashboard_url') || '').trim() || null,
             notes: String(data.get('notes') || '').trim() || null,
         });
+        const savedId = form.elements.id.value;
         closeWebsiteEditModal();
-        await loadManagedWebsites();
+        if (state.view === 'website-detail') await loadWebsiteDetail(savedId);
+        else await loadManagedWebsites();
         showToast('Website details updated.');
     } catch (error) {
         setFormStatus(dom.websiteEditStatus, getErrorMessage(error, 'Unable to update the website.'), true);
@@ -2920,6 +2928,283 @@ function openWebsiteDetail(websiteId, returnView = 'websites') {
     setActiveView('website-detail');
 }
 
+/* ---------- Website overview (staff) ---------- */
+
+function websiteDate(value, withTime = false) {
+    const date = value ? new Date(value) : null;
+    if (!date || Number.isNaN(date.getTime())) return '';
+    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(withTime ? {} : { year: 'numeric' }) })
+        + (withTime ? `, ${date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : '');
+}
+
+/** "Today, 03:00", "12 Dec, 14:10", or "12 Dec 2025" for anything in another year. */
+function websiteDateTime(value) {
+    const date = value ? new Date(value) : null;
+    if (!date || Number.isNaN(date.getTime())) return '';
+    const now = new Date();
+    if (date.toDateString() === now.toDateString()) return `Today, ${date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    return websiteDate(value, date.getFullYear() === now.getFullYear());
+}
+
+function websiteTimeAgo(value) {
+    const minutes = Math.max(0, Math.round((Date.now() - new Date(value).getTime()) / 60000));
+    const plural = (count, unit) => `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return plural(minutes, 'minute');
+    if (minutes < 1440) return plural(Math.round(minutes / 60), 'hour');
+    return plural(Math.round(minutes / 1440), 'day');
+}
+
+function websiteLinks(site) {
+    const domain = site.current_domain || site.domain;
+    const home = domain ? `https://${domain}` : site.login_url;
+    const admin = !domain ? null : site.platform === 'custom' ? `${home}/ws-admin/` : site.platform === 'wordpress' ? `${home}/wp-admin/` : null;
+    return { domain: domain || site.login_url || '', home, admin };
+}
+
+/* Plain-English wording for the setup checks a Web Stamp CMS site reports, and where each one is fixed in its admin. */
+const WEBSITE_SETUP_ISSUES = {
+    search_discouraged: ['Hidden from Google', 'Turn off “Discourage search engines” in General settings.', '#/settings'],
+    analytics_missing: ['Google Analytics isn’t set up', 'Visits aren’t being recorded. Add the Analytics ID.', '#/analytics'],
+    quote_email_missing: ['Quote email isn’t set', 'No business email address is set. Add it in General settings.', '#/settings'],
+    smtp_missing: ['SMTP2GO not connected', 'Form emails send from the server and may land in spam. Add the SMTP2GO key to send them reliably.', '#/email'],
+    email_failures: ['Form emails failed to send', null, '#/messages'],
+    privacy_missing: ['No privacy policy', 'Publish a privacy policy so it’s linked in the footer.', '#/posts'],
+    admin_not_set_up: ['Site admin isn’t set up', 'Create the admin login for this website.', ''],
+};
+
+/** Everything that needs someone to act, most serious first. Each item: { level, title, detail, action }. */
+function websiteAttentionItems(site) {
+    const snapshot = site.customer_snapshot || {};
+    const cms = snapshot.site || {};
+    const maintenance = snapshot.maintenance || {};
+    const hosting = site.hosting_account || {};
+    const links = websiteLinks(site);
+    const items = [];
+    const covered = new Set();
+    const add = (level, title, detail, action = null) => items.push({ level, title, detail, action });
+    const isAdmin = state.role === 'admin';
+    const hostingAction = isAdmin && site.hosting_connected && hosting.id ? { cpanel: hosting.id } : { tab: 'hosting' };
+    const editAction = isAdmin ? { edit: true } : null;
+
+    const availability = snapshot.availability || {};
+    if (availability.status === 'offline') { covered.add('website_offline'); add('critical', 'Website is offline', 'Repeated checks couldn’t reach it. Check the hosting account and DNS.', hostingAction); }
+    else if (availability.status === 'degraded') add('warning', 'Website is returning an error', `The homepage answered with HTTP ${availability.http_status ?? 'error'}.`, hostingAction);
+    else if (availability.stale && availability.checked_at) add('warning', 'Monitoring is out of date', `The last check was ${websiteTimeAgo(availability.checked_at)}. Use Check now to refresh it.`);
+
+    const ssl = snapshot.ssl || {};
+    if (['invalid', 'expired'].includes(ssl.status)) { covered.add('ssl_problem'); add('critical', ssl.status === 'expired' ? 'SSL certificate has expired' : 'SSL certificate problem', 'Visitors may see a security warning. Run AutoSSL in cPanel.', hostingAction); }
+    else if (ssl.status === 'expiring') add('warning', 'SSL certificate is expiring', ssl.days_remaining != null ? `${ssl.days_remaining} days left. Run AutoSSL in cPanel if it doesn’t renew.` : 'Run AutoSSL in cPanel if it doesn’t renew.', hostingAction);
+
+    if (site.uses_site_agent && !site.agent_linked) add('warning', 'Monitoring isn’t connected', 'Connect it from the Websites page to see updates, setup and enquiries here.', { view: 'websites' });
+    else if (site.uses_site_agent && !site.agent_connected) add('warning', 'The website isn’t reporting in', site.agent_last_seen_at ? `Last heard from ${websiteTimeAgo(site.agent_last_seen_at)}.` : 'It hasn’t answered the CRM yet.', { tab: 'wordpress' });
+
+    (cms.issues || []).filter((issue) => issue.level !== 'info').forEach((issue) => {
+        const [title, detail, hash] = WEBSITE_SETUP_ISSUES[issue.key] || [issue.message, null, ''];
+        add(issue.level, title, detail || (title === issue.message ? '' : issue.message), links.admin ? { url: links.admin + hash } : null);
+    });
+    if (cms.connected) covered.add('site_setup_problem');
+    if (site.environment === 'production' && cms.environment === 'staging') add('critical', 'Live site is in development mode', 'It’s hidden from Google and tracking is paused. Check its address, then reconnect monitoring.', editAction);
+
+    const updates = [[maintenance.core_updates, 'WordPress core'], [maintenance.plugin_updates, 'plugin'], [maintenance.theme_updates, 'theme']].filter(([count]) => Number(count) > 0);
+    if (updates.length) {
+        add('warning', 'WordPress updates due', `${updates.map(([count, label]) => label === 'WordPress core' ? label : `${count} ${label}${Number(count) === 1 ? '' : 's'}`).join(', ')}.`, links.admin ? { url: `${links.admin}update-core.php` } : null);
+    }
+    if (site.platform === 'wordpress' && maintenance.checked_at && !maintenance.stale) covered.add('updates_available');
+    if (['failed', 'overdue'].includes(snapshot.backups?.status)) add('warning', `Backup ${snapshot.backups.status}`, snapshot.backups.last_successful_at ? `Last successful backup: ${websiteDateTime(snapshot.backups.last_successful_at)}.` : 'No successful backup is recorded.', hostingAction);
+
+    if (hosting.provider_missing) add('critical', 'Hosting account is missing from Krystal', 'The linked cPanel account is no longer listed.', { tab: 'hosting' });
+    else if (site.hosting_enabled && !site.hosting_connected && !site.hosting_setup_dismissed) add('warning', 'Hosting isn’t verified', 'The CRM can’t match this website to a Krystal account.', editAction || { tab: 'hosting' });
+    [['Disk', hosting.disk_used_bytes, hosting.disk_limit_bytes], ['Bandwidth', hosting.bandwidth_used_bytes, hosting.bandwidth_limit_bytes]].forEach(([label, used, limit]) => {
+        if (Number(limit) > 0 && Number(used) / Number(limit) >= 0.9) add('warning', `${label} is nearly full`, `${formatBytes(used)} of ${formatBytes(limit)} used.`, { tab: 'hosting' });
+    });
+    if (['no_access', 'error'].includes(site.analytics?.status)) add('warning', 'Google Analytics isn’t syncing', site.analytics.last_error || 'The last sync failed.', { tab: 'settings' });
+
+    (site.incidents || []).filter((incident) => !incident.resolved_at && !covered.has(incident.type)).forEach((incident) => add(incident.severity === 'critical' ? 'critical' : 'warning', incident.title, incident.message || '', { tab: 'issues' }));
+
+    return items.sort((a, b) => (a.level === 'critical' ? 0 : 1) - (b.level === 'critical' ? 0 : 1));
+}
+
+function websiteFixButton(action) {
+    if (!action) return '';
+    if (action.url) return `<a class="btn btn-outline btn-small" href="${escapeHtml(action.url)}" target="_blank" rel="noopener">Fix</a>`;
+    if (action.cpanel) return `<button class="btn btn-outline btn-small" type="button" data-overview-cpanel="${Number(action.cpanel)}">Fix</button>`;
+    if (action.edit) return '<button class="btn btn-outline btn-small" type="button" data-overview-edit>Fix</button>';
+    if (action.view) return `<button class="btn btn-outline btn-small" type="button" data-overview-view="${escapeHtml(action.view)}">Fix</button>`;
+    return `<button class="btn btn-outline btn-small" type="button" data-overview-tab="${escapeHtml(action.tab)}">View</button>`;
+}
+
+/** CRM activity and incidents in one list, newest first. */
+function websiteTimeline(site) {
+    const activities = (site.activities || []).map((activity) => ({ title: activity.title, detail: activity.description, at: activity.performed_at, tone: activity.type === 'website_went_live' ? 'good' : 'info' }));
+    const incidents = (site.incidents || []).flatMap((incident) => [
+        { title: incident.title, detail: incident.message, at: incident.opened_at, tone: incident.severity === 'critical' ? 'bad' : 'warn' },
+        ...(incident.resolved_at ? [{ title: `${incident.title}: resolved`, detail: '', at: incident.resolved_at, tone: 'good' }] : []),
+    ]);
+    return [...activities, ...incidents].filter((item) => item.at).sort((a, b) => new Date(b.at) - new Date(a.at));
+}
+
+function websiteTrendLine(daily) {
+    const values = (daily || []).map((day) => Number(day.average_ms));
+    if (values.length < 2) return '';
+    const min = Math.min(...values); const range = Math.max(...values) - min;
+    const points = values.map((value, index) => `${((index * 100) / (values.length - 1)).toFixed(1)},${(range ? 22 - ((value - min) / range) * 18 : 13).toFixed(1)}`).join(' ');
+    return `<svg class="health-trend" viewBox="0 0 100 26" preserveAspectRatio="none" role="img" aria-label="Daily average response time, last 7 days: ${values.join(', ')} milliseconds"><polyline points="${points}"></polyline></svg>`;
+}
+
+function websiteHealthCard(site) {
+    const snapshot = site.customer_snapshot || {};
+    const { availability = {}, uptime = {}, ssl = {}, backups = {}, response_times: times = {} } = snapshot;
+    const cms = snapshot.site || {};
+    const isCustom = site.platform === 'custom';
+    const average = times.average_ms_7d ?? availability.response_time_ms;
+    const usesSevenDays = times.average_ms_7d != null;
+    const tile = (label, value, note, tone, extra = '') => `<div class="health-tile ${tone}"><span class="health-tile-label">${escapeHtml(label)}</span><span class="health-tile-value">${escapeHtml(value)}</span><span class="health-tile-foot"><span class="health-tile-note">${escapeHtml(note)}</span>${extra}</span></div>`;
+    const backupAt = isCustom ? cms.content?.last_backup_at : backups.last_successful_at;
+    const backupTone = ['failed', 'overdue'].includes(backups.status) ? 'bad' : backupAt ? 'good' : 'idle';
+    return `<div class="card website-health"><div class="card-title">Health</div><div class="health-band">${[
+        tile('Availability', { online: 'Online', degraded: 'Error', offline: 'Offline' }[availability.status] || 'Not known', uptime.percent_30d != null ? `${uptime.percent_30d}% uptime over 30 days` : 'Uptime appears after a few checks', { online: 'good', degraded: 'warn', offline: 'bad' }[availability.status] || 'idle'),
+        tile('Response time', average != null ? `${average} ms` : 'Pending', average == null ? 'Waiting for the first check' : usesSevenDays ? 'Average, last 7 days' : 'Latest check', average == null ? 'idle' : average < 800 ? 'good' : average < 2000 ? 'warn' : 'bad', websiteTrendLine(times.daily)),
+        tile('SSL', { valid: 'Valid', expiring: 'Expiring', expired: 'Expired', invalid: 'Problem' }[ssl.status] || 'Not known', ssl.days_remaining != null ? (ssl.days_remaining < 0 ? 'Certificate expired' : `${ssl.days_remaining} days left`) : 'Waiting for a certificate check', { valid: 'good', expiring: 'warn', expired: 'bad', invalid: 'bad' }[ssl.status] || 'idle'),
+        tile(isCustom ? 'Last content backup' : 'Last backup', backupAt ? websiteDateTime(backupAt) : 'None recorded', backupAt ? (isCustom ? 'Made by the website when content is saved' : backups.source ? `Source: ${backups.source}` : 'Reported by the website') : (isCustom ? 'Made the first time content is saved' : 'The website doesn’t report one'), backupTone),
+    ].join('')}</div></div>`;
+}
+
+function websiteChecklistCard(site) {
+    const cms = site.customer_snapshot?.site || {};
+    const maintenance = site.customer_snapshot?.maintenance || {};
+    const setup = cms.setup || {};
+    let title; let groups;
+    if (site.platform === 'custom') {
+        title = 'Google and setup';
+        groups = cms.connected ? [
+            ['Google', [['Visible to Google', cms.indexable, 'hidden'], ['Search Console connected', setup.search_console, 'not connected'], ['Analytics tracking installed', setup.analytics_tracking, 'not set']]],
+            ['Setup', [['Quote email', setup.quote_email, 'not set'], ['SMTP2GO', setup.smtp_email, 'not connected'], ['Privacy policy published', setup.privacy_policy, 'not published'], ['Admin login created', setup.admin_account, 'not created'], ['Content backed up', setup.backups, 'none yet']]],
+        ] : [];
+    } else if (site.platform === 'wordpress') {
+        title = 'WordPress updates';
+        const due = (count) => count == null ? null : Number(count) === 0;
+        groups = maintenance.checked_at && !maintenance.stale ? [
+            ['Updates', [['WordPress core', due(maintenance.core_updates), 'update due'], ['Plugins', due(maintenance.plugin_updates), `${maintenance.plugin_updates} to update`], ['Themes', due(maintenance.theme_updates), `${maintenance.theme_updates} to update`]]],
+        ] : [];
+    } else return '';
+
+    const checks = groups.flatMap(([, rows]) => rows).filter(([, done]) => done != null);
+    const done = checks.filter(([, ok]) => ok).length;
+    const complete = done === checks.length;
+    const body = checks.length
+        ? `<div class="website-progress ${complete ? 'good' : 'warn'}" role="progressbar" aria-valuemin="0" aria-valuemax="${checks.length}" aria-valuenow="${done}" aria-label="${escapeHtml(title)}"><span style="width:${(done / checks.length) * 100}%"></span></div>${groups.map(([heading, rows]) => `<div class="website-eyebrow">${escapeHtml(heading)}</div><ul class="website-checks">${rows.filter(([, ok]) => ok != null).map(([label, ok, missing]) => `<li class="${ok ? 'good' : 'bad'}"><span class="website-check-icon" aria-hidden="true">${ok ? '✓' : '✕'}</span><span>${escapeHtml(label)}${ok ? '<span class="email-visually-hidden"> – done</span>' : ` <span class="website-muted">– ${escapeHtml(missing)}</span>`}</span></li>`).join('')}</ul>`).join('')}`
+        : '<p class="website-empty">This appears once the website is connected and reporting in.</p>';
+    return `<div class="card website-half"><div class="card-header"><div class="card-title">${escapeHtml(title)}</div>${checks.length ? `<span class="setup-pill ${complete ? 'setup-pill-success' : 'setup-pill-warning'}">${done} of ${checks.length} done</span>` : ''}</div>${body}</div>`;
+}
+
+function websiteHostingCard(site, fullWidth) {
+    const snapshot = site.customer_snapshot || {};
+    const cms = snapshot.site || {};
+    const maintenance = snapshot.maintenance || {};
+    const hosting = site.hosting_account || {};
+    const facts = [
+        ['Platform', { wordpress: 'WordPress', custom: 'Custom code', other: 'Other' }[site.platform] || 'Not set'],
+        ['CMS', site.platform === 'custom' ? (cms.cms_version && `Web Stamp CMS ${cms.cms_version}`) : (maintenance.wordpress_version && `WordPress ${maintenance.wordpress_version}`)],
+        ['PHP', maintenance.php_version || hosting.php_version],
+        ['Published pages', cms.content?.published_pages],
+        ['Last edit', websiteDate(cms.content?.last_edited_at)],
+        ['Plugins', maintenance.plugin_count],
+        ['Hosting', site.hosting_connected ? [site.hosting_server?.name || 'Krystal', hosting.package_name].filter(Boolean).join(' · ') : (site.hosting_enabled ? 'Krystal, not verified' : 'External')],
+    ].filter(([, value]) => value != null && value !== '');
+    const meter = (label, used, limit) => {
+        if (used == null) return '';
+        const percent = Number(limit) > 0 ? Math.min(100, (Number(used) / Number(limit)) * 100) : null;
+        return `<div class="website-meter"><div class="website-row"><span>${label}</span><strong>${formatBytes(used)}${percent == null ? ' used' : ` of ${formatBytes(limit)}`}</strong></div>${percent == null ? '' : `<div class="website-progress ${percent >= 90 ? 'warn' : ''}"><span style="width:${percent.toFixed(1)}%"></span></div>`}</div>`;
+    };
+    const meters = meter('Disk', hosting.disk_used_bytes, hosting.disk_limit_bytes) + meter('Bandwidth this month', hosting.bandwidth_used_bytes, hosting.bandwidth_limit_bytes);
+    return `<div class="card ${fullWidth ? 'website-full' : 'website-half'}"><div class="card-header"><div class="card-title">Website and hosting</div></div><dl class="website-facts">${facts.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join('')}</dl>${meters ? `<div class="website-divided">${meters}</div>` : ''}</div>`;
+}
+
+function websiteEnquiriesCard(site) {
+    const cms = site.customer_snapshot?.site || {};
+    const isCustom = site.platform === 'custom';
+    const leads = cms.leads;
+    const failures = Number(leads?.email_failures_30_days || 0);
+    const enquiries = !isCustom ? '' : leads ? `
+        <div class="website-figures">${[['Last 7 days', leads.last_7_days], ['Last 30 days', leads.last_30_days], ['Unread', leads.unread]].map(([label, value]) => `<div><span>${label}</span><strong>${escapeHtml(String(value ?? '—'))}</strong></div>`).join('')}</div>
+        <div class="website-divided"><div class="website-row"><span>Last enquiry</span><strong>${escapeHtml(websiteDateTime(leads.last_received_at) || 'None yet')}</strong></div><div class="website-row"><span>Failed form emails, 30 days</span><strong class="${failures ? 'website-bad' : 'website-good'}">${failures}</strong></div></div>`
+        : '<p class="website-empty">Enquiry numbers appear once the website is connected and reporting in.</p>';
+    return `<div class="card website-side"><div class="card-header"><div class="card-title">${isCustom ? 'Enquiries and traffic' : 'Traffic'}</div></div>${enquiries}<div class="${isCustom ? 'website-divided' : ''}" id="website-overview-traffic">${site.google_analytics_property_id ? '<p class="website-empty">Loading visitors…</p>' : '<p class="website-empty">Google Analytics isn’t linked to this website in the CRM.</p><button class="btn btn-outline btn-small" type="button" data-overview-tab="settings">Link Google Analytics</button>'}</div></div>`;
+}
+
+/** Visitors for the last 28 days, whatever range the Analytics tab is showing. */
+async function loadWebsiteOverviewTraffic(site) {
+    if (!site.google_analytics_property_id) return;
+    let html;
+    try {
+        const response = await api.get(`/api/websites/${site.id}/analytics`, { params: { range: '28d' } });
+        const data = response?.data?.data || {};
+        if (data.status === 'unconfigured') html = '<p class="website-empty">Google Analytics isn’t fully set up for this website.</p>';
+        else {
+            const delta = data.deltas?.total_users || {};
+            const previous = Number(data.previous_totals?.total_users || 0);
+            const tone = delta.value > 0 ? 'up' : delta.value < 0 ? 'down' : 'flat';
+            const comparison = previous > 0 ? `<span class="analytics-delta ${tone}">${{ up: '▲ ', down: '▼ ', flat: '' }[tone]}${Math.abs(Math.round(delta.percent || 0))}% vs previous 28 (${previous.toLocaleString('en-GB')})</span>` : '<span class="analytics-delta flat">No earlier visitors to compare</span>';
+            const source = data.driver && data.driver !== 'google' ? '<strong class="website-bad">Sample data, not live Google Analytics</strong>' : data.last_synced_at ? `From Google Analytics · updated ${escapeHtml(websiteDateTime(data.last_synced_at).replace('Today', 'today'))}` : 'From Google Analytics · first sync pending';
+            html = `<div class="website-figures single"><div><span>Visitors, last 28 days</span><div class="website-visitors"><strong>${Number(data.totals?.total_users || 0).toLocaleString('en-GB')}</strong>${comparison}</div></div></div><div class="website-source">${source}</div>`;
+        }
+    } catch (error) { html = '<p class="website-empty">Visitor numbers couldn’t be loaded.</p>'; }
+    const target = document.getElementById('website-overview-traffic');
+    if (target && Number(state.currentWebsite?.id) === Number(site.id)) target.innerHTML = html;
+}
+
+function renderWebsiteOverview(site) {
+    const snapshot = site.customer_snapshot || {};
+    const links = websiteLinks(site);
+    const issues = websiteAttentionItems(site);
+    const isAdmin = state.role === 'admin';
+    const customerName = escapeHtml(site.customer?.name || '');
+    const customerLink = (suffix = '') => site.customer?.id ? `<button class="website-link" type="button" data-overview-customer="${Number(site.customer.id)}">${customerName}${suffix}</button>` : 'None';
+
+    // Only real data may show "Healthy": with no recent check the status stays unknown.
+    const status = issues.some((issue) => issue.level === 'critical') || snapshot.overall_status === 'critical' ? ['Critical', 'setup-pill-danger']
+        : issues.length || snapshot.overall_status === 'attention' ? ['Needs attention', 'setup-pill-warning']
+            : snapshot.overall_status === 'healthy' ? ['Healthy', 'setup-pill-success'] : ['Not checked yet', ''];
+    if (dom.websiteDetailTitle) dom.websiteDetailTitle.textContent = site.name || 'Website';
+    if (dom.websiteDetailEnvironment) dom.websiteDetailEnvironment.innerHTML = `<span class="setup-pill ${site.environment === 'production' ? 'setup-pill-success' : 'setup-pill-warning'}">${{ development: 'DEVELOPMENT', staging: 'STAGING' }[site.environment] || 'LIVE'}</span>`;
+    if (dom.websiteDetailDomain) dom.websiteDetailDomain.innerHTML = `<a class="website-link" href="${escapeHtml(links.home || '#')}" target="_blank" rel="noopener">${escapeHtml(links.domain)}</a><span>Customer: ${customerLink()}</span>`;
+    if (dom.websiteDetailStatus) dom.websiteDetailStatus.innerHTML = `<span class="setup-pill ${status[1]}"><span class="website-dot"></span>${status[0]}</span><span>${site.last_checked_at ? `Last checked ${escapeHtml(websiteTimeAgo(site.last_checked_at))} · ${escapeHtml(websiteDateTime(site.last_checked_at).replace('Today, ', ''))}` : 'No checks have run yet'}</span>`;
+    const external = (url, label) => url ? `<a class="btn btn-outline" href="${escapeHtml(url)}" target="_blank" rel="noopener">${label} <span aria-hidden="true">↗</span></a>` : '';
+    if (dom.websiteDetailActions) dom.websiteDetailActions.innerHTML = external(links.home, 'Visit site') + external(links.admin, 'Site admin')
+        + (isAdmin && site.hosting_connected && site.hosting_account?.id ? `<button class="btn btn-outline" type="button" data-overview-cpanel="${Number(site.hosting_account.id)}">cPanel <span aria-hidden="true">↗</span></button>` : '')
+        + (isAdmin ? '<button class="btn btn-outline" type="button" data-overview-edit>Edit</button>' : '');
+    if (dom.websiteDetailIssueCount) { dom.websiteDetailIssueCount.textContent = issues.length; dom.websiteDetailIssueCount.hidden = !issues.length; }
+    if (!dom.websiteDetailOverview) return;
+
+    const known = snapshot.overall_status && snapshot.overall_status !== 'unknown';
+    const attention = issues.length
+        ? issues.map((issue) => `<div class="website-issue ${issue.level === 'critical' ? 'bad' : 'warn'}"><span class="website-issue-icon" aria-hidden="true">!</span><div><strong>${escapeHtml(issue.title)}</strong>${issue.detail ? `<p>${escapeHtml(issue.detail)}</p>` : ''}</div>${websiteFixButton(issue.action)}</div>`).join('')
+        : known ? '<p class="website-all-good">✓ All good – nothing to fix</p>' : '<p class="website-empty">Select Check now to run the first check.</p>';
+    if (dom.websiteDetailOpenIssues) dom.websiteDetailOpenIssues.innerHTML = attention;
+    const checklist = websiteChecklistCard(site);
+    const subscription = site.subscription;
+    const plan = subscription ? `${subscription.description || 'Subscription'} · ${formatCurrency(Number(subscription.monthly_cost))}/month` : 'Not linked';
+    const service = [site.management_enabled && 'Managed', site.hosting_enabled && 'hosted'].filter(Boolean).join(' and ');
+    const billing = [['Customer', customerLink(' →')], ['Plan', escapeHtml(plan)], ['Service', service ? `${service.charAt(0).toUpperCase()}${service.slice(1)} by us` : 'Not managed or hosted by us'], ['Went live', escapeHtml(websiteDate(site.went_live_at))]].filter(([, value]) => value);
+    const timeline = websiteTimeline(site).slice(0, 5);
+
+    dom.websiteDetailOverview.innerHTML = `
+        <div class="card website-main"><div class="card-header"><div class="card-title">Needs attention</div>${issues.length ? `<span class="card-subtitle">${issues.length} open · most serious first</span>` : ''}</div><div class="website-issues">${attention}</div></div>
+        ${websiteEnquiriesCard(site)}
+        ${websiteHealthCard(site)}
+        ${checklist}
+        ${websiteHostingCard(site, !checklist)}
+        <div class="card website-side"><div class="card-header"><div class="card-title">Customer and billing</div></div>${billing.map(([label, value]) => `<div class="website-row"><span>${label}</span><strong>${value}</strong></div>`).join('')}<div class="website-divided"><div class="website-row"><span class="website-eyebrow">Internal notes</span>${isAdmin ? '<button class="website-link" type="button" data-overview-edit>Edit</button>' : ''}</div><p class="website-notes">${site.notes ? escapeHtml(site.notes) : '<span class="website-muted">No notes yet. Only staff can see these.</span>'}</p></div></div>
+        <div class="card website-main"><div class="card-header"><div class="card-title">Recent activity</div>${timeline.length ? '<button class="website-link" type="button" data-overview-tab="activity">See all activity →</button>' : ''}</div>${timeline.length ? `<ul class="website-timeline">${timeline.map((item) => `<li class="${item.tone}"><span class="website-dot"></span><span>${escapeHtml(item.title)}</span><time datetime="${escapeHtml(item.at)}">${escapeHtml(websiteDateTime(item.at))}</time></li>`).join('')}</ul>` : '<p class="website-empty">Nothing recorded yet.</p>'}</div>`;
+    loadWebsiteOverviewTraffic(site);
+}
+
+async function openWebsiteCpanel(accountId) {
+    try { const response = await api.post(`/api/hosting-accounts/${accountId}/session`); window.open(response?.data?.data?.url, '_blank', 'noopener'); }
+    catch (error) { showToast(getErrorMessage(error, 'Temporary cPanel login is unavailable.'), true); }
+}
+
 function renderWebsiteDetail(site) {
     const latest = site.latest_health_check || {};
     const customerSnapshot = site.customer_snapshot || {};
@@ -2927,27 +3212,8 @@ function renderWebsiteDetail(site) {
     const isCustomSite = site.platform === 'custom';
     const cms = customerSnapshot.site || {};
     const yesNo = (value) => value == null ? 'Unknown' : (value ? 'Yes' : 'No');
-    if (dom.websiteDetailTitle) dom.websiteDetailTitle.textContent = site.name || 'Website';
-    if (dom.websiteDetailDomain) dom.websiteDetailDomain.innerHTML = `${escapeHtml(site.current_domain || site.domain || site.login_url || '')} <span class="setup-pill ${site.environment === 'development' ? 'setup-pill-warning' : 'setup-pill-success'}">${site.environment === 'development' ? 'DEVELOPMENT' : 'LIVE'}</span>`;
     if (dom.websiteGoLiveOpen) dom.websiteGoLiveOpen.hidden = !site.go_live?.available;
-    if (dom.websiteDetailStatusBand) {
-        dom.websiteDetailStatusBand.innerHTML = buildHealthBand({
-            availabilityLabel: customerSnapshot.availability?.label,
-            availabilityDetail: customerSnapshot.availability,
-            uptimePercent: customerSnapshot.uptime?.percent_30d,
-            ssl: customerSnapshot.ssl,
-            maintenance: customerSnapshot.maintenance,
-            performance: customerSnapshot.performance,
-        }) || '<div class="table-empty">Monitoring has not run for this website yet.</div>';
-    }
-    if (dom.websiteDetailSummary) dom.websiteDetailSummary.innerHTML = (isCustomSite ? [
-        ['Overall status', customerSnapshot.overall_status || site.status || 'unknown'], ['Leads (30 days)', cms.leads?.last_30_days ?? 'unknown'], ['Unread leads', cms.leads?.unread ?? 'unknown'], ['Setup items to fix', cms.connected ? (cms.issues || []).filter((issue) => issue.level !== 'info').length : 'unknown'],
-    ] : [
-        ['Overall status', customerSnapshot.overall_status || site.status || 'unknown'], ['WordPress', maintenanceSnapshot.wordpress_version || 'unknown'], ['Plugins', maintenanceSnapshot.plugin_count ?? 'unknown'], ['Out-of-date plugins', maintenanceSnapshot.plugin_updates ?? 'unknown'],
-    ]).map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('');
-    if (dom.websiteDetailOverview) dom.websiteDetailOverview.innerHTML = [
-        ['Customer', site.customer?.name || '—'], ['Current URL', `https://${site.current_domain || site.domain}`], ['Development domain', site.development_domain || '—'], ['Production domain', site.production_domain || 'Not launched'], ['Went live', formatDate(site.went_live_at)], ['Environment', site.environment || 'production'], ...(site.environment === 'development' ? [['Go Live', site.go_live?.available ? 'Ready' : (site.go_live?.issues || []).join(' ')]] : []), ['Platform', { wordpress: 'WordPress', custom: 'Custom code (Web Stamp CMS)', other: 'Other' }[site.platform] || (site.wordpress_enabled ? 'WordPress' : 'Not set')], ['Management', site.management_enabled ? 'Enabled' : 'No'], ['Hosting', site.hosting_connected ? (site.hosting_server?.name || 'Krystal') : (site.hosting_enabled ? 'Setup not verified' : 'External')], ['Agent', site.agent_connected ? `Connected ${formatDate(site.agent_last_seen_at)}` : 'Not connected'], ['Subscription', site.subscription?.description || '—'], ['Internal notes', site.notes || '—'],
-    ].map(([label, value]) => `<div><div class="card-label">${escapeHtml(label)}</div><div class="site-name">${escapeHtml(String(value))}</div></div>`).join('');
+    renderWebsiteOverview(site);
     const diagnostics = site.data_source_diagnostics || {};
     if (dom.websiteDetailDataSources) dom.websiteDetailDataSources.innerHTML = Object.entries({monitoring_system: 'Monitoring system', external_monitoring: 'External monitoring', ssl: 'SSL', wordpress_agent: isCustomSite ? 'Website status endpoint' : 'WordPress Agent', hosting: 'Krystal hosting', performance: 'Performance scoring', backups: 'Backups'}).map(([key, label]) => {
         const source = diagnostics[key] || {};
@@ -2987,9 +3253,9 @@ function renderWebsiteDetail(site) {
     const checks = site.health_checks || [];
     if (dom.websiteDetailHealth) dom.websiteDetailHealth.innerHTML = checks.length ? checks.map((check) => `<div class="site-card"><div><div class="site-name">${escapeHtml(check.check_type || 'Health check')} · ${escapeHtml(check.overall_status || 'unknown')}</div><div class="site-url">${formatDate(check.checked_at)} · HTTP ${check.http_status ?? '—'} · ${check.response_time_ms ?? '—'} ms · Updates ${(check.plugin_updates ?? 0) + (check.theme_updates ?? 0)}</div></div></div>`).join('') : '<div class="table-empty">No monitoring history yet.</div>';
     const incidents = site.incidents || [];
-    if (dom.websiteDetailIncidents) dom.websiteDetailIncidents.innerHTML = incidents.length ? incidents.map((incident) => `<div class="site-card"><div><div class="site-name">${escapeHtml(incident.title)}</div><div class="site-url">${escapeHtml(incident.message || '')} · ${incident.resolved_at ? 'Resolved' : 'Open'}</div></div></div>`).join('') : '<div class="table-empty">No incidents recorded.</div>';
-    const activities = site.activities || [];
-    if (dom.websiteDetailActivities) dom.websiteDetailActivities.innerHTML = activities.length ? activities.map((activity) => `<div class="site-card"><div><div class="site-name">${escapeHtml(activity.title)}</div><div class="site-url">${escapeHtml(activity.description || '')} · ${formatDate(activity.performed_at)}</div></div></div>`).join('') : '<div class="table-empty">No activity recorded.</div>';
+    if (dom.websiteDetailIncidents) dom.websiteDetailIncidents.innerHTML = incidents.length ? incidents.map((incident) => `<div class="site-card"><div><div class="site-name">${escapeHtml(incident.title)}</div><div class="site-url">${escapeHtml([incident.message, `${incident.resolved_at ? 'Resolved' : 'Open since'} ${websiteDateTime(incident.resolved_at || incident.opened_at)}`].filter(Boolean).join(' · '))}</div></div></div>`).join('') : '<div class="table-empty">No incidents recorded.</div>';
+    const timeline = websiteTimeline(site);
+    if (dom.websiteDetailActivities) dom.websiteDetailActivities.innerHTML = timeline.length ? timeline.map((item) => `<div class="site-card"><div><div class="site-name">${escapeHtml(item.title)}</div><div class="site-url">${escapeHtml([item.detail, websiteDateTime(item.at)].filter(Boolean).join(' · '))}</div></div></div>`).join('') : '<div class="table-empty">No activity recorded.</div>';
     const runs = site.provisioning_runs || [];
     if (dom.websiteDetailProvisioning) dom.websiteDetailProvisioning.innerHTML = runs.length ? runs.map(run => { const stateLabel={complete:'Website online',waiting_for_dns:'DNS connection pending',waiting_for_ssl:'SSL pending',failed:'Setup needs attention'}[run.state]||'Setup in progress'; const provider=run.dns_status?.provider?.label||run.dns_provider; return `<div class="site-card provisioning-run-card"><div><div class="site-name">${escapeHtml(stateLabel)} · ${escapeHtml(run.mode)} mode</div><div class="site-url">${run.account?.username?`cPanel ${escapeHtml(run.account.username)} · `:''}${run.expected_ip?`IP ${escapeHtml(run.expected_ip)} · `:''}${provider?`DNS ${escapeHtml(provider)} · `:''}${(run.steps||[]).map(step=>`${step.status==='complete'?'✓':step.status==='running'?'●':step.status==='failed'?'!':step.status==='waiting'?'◷':step.status==='manual_action'?'↗':'○'} ${escapeHtml(step.step.replaceAll('_',' '))}`).join(' · ')}${run.safe_error?` · ${escapeHtml(run.safe_error)}`:''}</div></div><div class="site-actions">${['failed','action_required','waiting_for_dns','waiting_for_ssl'].includes(run.state)?`<button class="btn btn-outline" data-retry-provisioning="${run.id}">Check again</button>`:''}${run.state==='complete'&&run.website_type==='wordpress'?wordpressLoginActions(site.wordpress_login, site.id):''}</div></div>`; }).join('') : '<div class="table-empty">No provisioning history.</div>';
     const launches = site.launch_runs || [];
@@ -11328,8 +11594,7 @@ if (dom.websitesList) dom.websitesList.addEventListener('click', async (event) =
     if (editButton) { openWebsiteEditModal(editButton.dataset.editWebsite); return; }
     const cpanelButton = event.target.closest('[data-open-website-cpanel]');
     if (cpanelButton) {
-        try { const response = await api.post(`/api/hosting-accounts/${cpanelButton.dataset.openWebsiteCpanel}/session`); window.open(response?.data?.data?.url, '_blank', 'noopener'); }
-        catch (error) { showToast(getErrorMessage(error, 'Temporary cPanel login is unavailable.'), true); }
+        await openWebsiteCpanel(cpanelButton.dataset.openWebsiteCpanel);
         return;
     }
     const tokenButton = event.target.closest('[data-get-agent-token]');
@@ -11393,10 +11658,19 @@ if (dom.websiteAgentTokenClose) dom.websiteAgentTokenClose.addEventListener('cli
 if (dom.websiteDetailBack) dom.websiteDetailBack.addEventListener('click', () => setActiveView(state.websiteDetailReturnView || 'websites'));
 if (dom.websiteDetailCheck) dom.websiteDetailCheck.addEventListener('click', async () => {
     if (!state.currentWebsite?.id) return;
-    dom.websiteDetailCheck.disabled = true;
+    dom.websiteDetailCheck.disabled = true; dom.websiteDetailCheck.textContent = 'Checking…';
     try { await api.post(`/api/websites/${state.currentWebsite.id}/check`); await loadWebsiteDetail(state.currentWebsite.id); showToast('Website check completed.'); }
     catch (error) { showToast('Website check failed.', true); }
-    finally { dom.websiteDetailCheck.disabled = false; }
+    finally { dom.websiteDetailCheck.disabled = false; dom.websiteDetailCheck.textContent = 'Check now'; }
+});
+document.querySelector('[data-view="website-detail"].view')?.addEventListener('click', async (event) => {
+    const target = event.target.closest('[data-overview-tab], [data-overview-edit], [data-overview-cpanel], [data-overview-customer], [data-overview-view]');
+    if (!target) return;
+    if (target.dataset.overviewTab) { document.querySelector(`[data-website-tab="${target.dataset.overviewTab}"]`)?.click(); return; }
+    if (target.dataset.overviewView) { setActiveView(target.dataset.overviewView); return; }
+    if (target.dataset.overviewCustomer) { openCustomerDetail(Number(target.dataset.overviewCustomer)); return; }
+    if (target.dataset.overviewCpanel) { target.disabled = true; await openWebsiteCpanel(target.dataset.overviewCpanel); target.disabled = false; return; }
+    if (state.currentWebsite?.id) openWebsiteEditModal(state.currentWebsite.id);
 });
 if (dom.websiteGoLiveOpen) dom.websiteGoLiveOpen.addEventListener('click', () => {
     if (!state.currentWebsite || !dom.websiteGoLiveModal || !dom.websiteGoLiveForm) return;
