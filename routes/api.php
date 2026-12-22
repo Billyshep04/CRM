@@ -219,6 +219,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('admin/organisation-settings', [OrganisationSettingController::class, 'show']);
         Route::put('admin/organisation-settings', [OrganisationSettingController::class, 'update']);
         Route::post('websites/{website}/regenerate-agent-token', [WebsiteController::class, 'regenerateToken']);
+        Route::post('websites/{website}/reset-monitoring', [WebsiteController::class, 'resetMonitoring'])->middleware('throttle:10,1');
         Route::get('websites/{website}/deletion-preview', [WebsiteManagementController::class, 'deletionPreview'])->middleware('permission:hosting_terminate');
         Route::post('websites/{website}/delete', [WebsiteManagementController::class, 'delete'])->middleware(['permission:hosting_terminate','throttle:10,1']);
         Route::post('websites/{website}/reveal-credential', [WebsiteManagementController::class, 'revealCredential'])->middleware('permission:hosting_credentials');
