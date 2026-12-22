@@ -47,7 +47,7 @@ class WebsiteAnalyticsSync
             'google_analytics_property_id' => $propertyId,
             'google_analytics_enabled' => $hasAccess,
             'google_analytics_status' => $hasAccess ? 'connected' : 'no_access',
-            'google_analytics_last_error' => $hasAccess ? null : 'The analytics service account cannot read this property. Add it as a Viewer in GA4.',
+            'google_analytics_last_error' => $hasAccess ? null : ($this->provider->accessProblem() ?: 'The analytics service account cannot read this property. Add it as a Viewer in GA4.'),
         ])->save();
 
         if ($hasAccess) {
