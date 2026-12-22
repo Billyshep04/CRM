@@ -25,6 +25,11 @@ interface AnalyticsProvider
     public function verifyAccess(string $propertyId): bool;
 
     /**
+     * Why the last verifyAccess() call returned false, in plain English with the fix (null when unknown).
+     */
+    public function accessProblem(): ?string;
+
+    /**
      * GA4 properties the configured credentials can see.
      *
      * @return list<array{property_id: string, display_name: string, account_name: ?string}>

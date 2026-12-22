@@ -34,6 +34,8 @@ class GoogleAnalyticsDataProvider implements AnalyticsProvider
         'keyEvents',
     ];
 
+    private ?string $accessProblem = null;
+
     public function __construct(private readonly GoogleServiceAccountToken $token) {}
 
     public function fetchReport(
@@ -127,6 +129,7 @@ class GoogleAnalyticsDataProvider implements AnalyticsProvider
 
     public function verifyAccess(string $propertyId): bool
     {
+        $this->accessProblem = null;
         try {
             $this->dataApi()->post("/{$this->normaliseProperty($propertyId)}:runReport", [
                 'metrics' => [['name' => 'sessions']],
@@ -137,10 +140,48 @@ class GoogleAnalyticsDataProvider implements AnalyticsProvider
             return true;
         } catch (RequestException $exception) {
             if (in_array($exception->response->status(), [401, 403, 404], true)) {
+                $this->accessProblem = $this->explainAccessError($exception, $propertyId);
+
                 return false;
             }
             throw $exception;
         }
+    }
+
+    public function accessProblem(): ?string
+    {
+        return $this->accessProblem;
+    }
+
+    /**
+     * Turn Google's refusal into the fix: a 403 can mean the service account isn't on the property,
+     * or that the Data API is switched off in its Google Cloud project, which need different fixes.
+     */
+    private function explainAccessError(RequestException $exception, string $propertyId): string
+    {
+        $status = $exception->response->status();
+        $error = (array) ($exception->response->json('error') ?? []);
+        $google = trim((string) ($error['message'] ?? ''));
+        $reasons = array_filter(array_map(fn ($d) => is_array($d) ? ($d['reason'] ?? null) : null, (array) ($error['details'] ?? [])));
+        try {
+            $email = $this->token->clientEmail();
+        } catch (\Throwable) {
+            $email = '';
+        }
+        $id = trim(str_replace('properties/', '', $propertyId));
+        $account = $email !== '' ? "the CRM's service account ({$email})" : "the CRM's service account";
+
+        if (in_array('SERVICE_DISABLED', $reasons, true) || str_contains($google, 'has not been used in project') || str_contains($google, 'it is disabled')) {
+            $message = 'The Google Analytics Data API is turned off in the Google Cloud project that '.$account.' belongs to. Turn on "Google Analytics Data API" in Google Cloud → APIs & Services, wait a few minutes, then try again.';
+        } elseif ($status === 404) {
+            $message = "Google couldn't find GA4 property {$id}. Check the Property ID in GA4 → Admin → Property details.";
+        } elseif ($status === 401) {
+            $message = "Google rejected the CRM's service account key. Check the Google Analytics credentials in the server settings.";
+        } else {
+            $message = ucfirst($account)." can't read GA4 property {$id}. In GA4 go to Admin → Property access management, add ".($email !== '' ? $email : 'the service account').' as a Viewer, then select Save & verify again.';
+        }
+
+        return mb_substr($google !== '' ? "{$message} (Google said: {$google})" : $message, 0, 480);
     }
 
     public function listProperties(): array

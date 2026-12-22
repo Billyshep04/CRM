@@ -11840,7 +11840,10 @@ if (dom.websiteAnalyticsForm) dom.websiteAnalyticsForm.addEventListener('submit'
         setFormStatus(dom.websiteAnalyticsStatus, (result.connected ? 'Connected. Backfilling traffic history…' : (result.last_error || 'Saved, but access could not be confirmed.')) + driverNote, !result.connected || Boolean(driverNote));
         await loadWebsiteDetail(state.currentWebsite.id);
     } catch (error) {
-        setFormStatus(dom.websiteAnalyticsStatus, getErrorMessage(error, 'Unable to save Analytics link.'), true);
+        // A 422 means Google refused access: the server sends the reason and the fix in data.last_error
+        const refused = error?.response?.status === 422 ? error.response.data?.data?.last_error : '';
+        setFormStatus(dom.websiteAnalyticsStatus, refused || getErrorMessage(error, 'Unable to save Analytics link.'), true);
+        if (refused) await loadWebsiteDetail(state.currentWebsite.id).catch(() => {});
     }
 });
 if (dom.websiteAnalyticsDisconnect) dom.websiteAnalyticsDisconnect.addEventListener('click', async () => {

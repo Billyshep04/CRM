@@ -67,6 +67,7 @@ class WebsiteAnalyticsTest extends TestCase
         Bus::fake();
         $this->mock(AnalyticsProvider::class, function ($mock): void {
             $mock->shouldReceive('verifyAccess')->andReturn(false);
+            $mock->shouldReceive('accessProblem')->andReturn(null);
         });
         $admin = $this->user('admin');
         $website = $this->website($this->customer());
@@ -315,6 +316,45 @@ class WebsiteAnalyticsTest extends TestCase
             'Analytics Data API has not been used in project 515622507715 before or it is disabled.',
             $website->google_analytics_last_error,
         );
+    }
+
+    /** Save & verify against a faked Google that refuses with this error. */
+    private function connectAgainstGoogle(int $status, string $googleMessage, array $details = []): \Illuminate\Testing\TestResponse
+    {
+        Bus::fake();
+        config([
+            'analytics.driver' => 'google',
+            'analytics.google.credentials_json' => json_encode([
+                'client_email' => 'reporting@project.iam.gserviceaccount.com',
+                'private_key' => (string) RSA::createKey(2048),
+                'token_uri' => 'https://oauth2.googleapis.com/token',
+            ]),
+        ]);
+        Http::fake([
+            'oauth2.googleapis.com/token' => Http::response(['access_token' => 'ya29.test', 'expires_in' => 3600]),
+            'analyticsdata.googleapis.com/*' => Http::response(['error' => ['code' => $status, 'message' => $googleMessage, 'status' => 'PERMISSION_DENIED', 'details' => $details]], $status),
+        ]);
+        $website = $this->website($this->customer());
+
+        return $this->actingAs($this->user('admin'))
+            ->postJson("/api/websites/{$website->id}/analytics/connect", ['property_id' => '493755134', 'dashboard_url' => 'https://analytics.google.com/analytics/web/?authuser=0#/a350593378p493755134/reports/intelligenthome?params=_u..nav%3Dmaui'])
+            ->assertStatus(422)->assertJsonPath('data.status', 'no_access');
+    }
+
+    public function test_connect_names_the_service_account_to_add_when_it_is_not_on_the_property(): void
+    {
+        $error = $this->connectAgainstGoogle(403, 'User does not have sufficient permissions for this property.')->json('data.last_error');
+
+        $this->assertStringContainsString('Property access management, add reporting@project.iam.gserviceaccount.com as a Viewer', $error);
+        $this->assertStringContainsString('493755134', $error);
+    }
+
+    public function test_connect_says_when_the_data_api_is_turned_off_instead_of_blaming_property_access(): void
+    {
+        $error = $this->connectAgainstGoogle(403, 'Google Analytics Data API has not been used in project 515622507715 before or it is disabled.', [['@type' => 'type.googleapis.com/google.rpc.ErrorInfo', 'reason' => 'SERVICE_DISABLED']])->json('data.last_error');
+
+        $this->assertStringContainsString('Google Analytics Data API is turned off', $error);
+        $this->assertStringNotContainsString('as a Viewer', $error);
     }
 
     public function test_job_is_a_no_op_when_analytics_is_not_configured(): void

@@ -83,6 +83,11 @@ class MockAnalyticsProvider implements AnalyticsProvider
         return preg_match('/^\d+$/', trim(str_replace('properties/', '', $propertyId))) === 1;
     }
 
+    public function accessProblem(): ?string
+    {
+        return null;
+    }
+
     public function listProperties(): array
     {
         return [
