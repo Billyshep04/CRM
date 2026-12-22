@@ -280,6 +280,13 @@ const dom = {
     websiteDetailProvisioning: document.getElementById('website-detail-provisioning'),
     websiteDetailHosting: document.getElementById('website-detail-hosting'),
     websiteDetailWordpress: document.getElementById('website-detail-wordpress'),
+    websiteMonitoringReset: document.getElementById('website-monitoring-reset'),
+    websiteMonitoringResetPanel: document.getElementById('website-monitoring-reset-panel'),
+    websiteMonitoringResetToken: document.getElementById('website-monitoring-reset-token'),
+    websiteMonitoringResetStatus: document.getElementById('website-monitoring-reset-status'),
+    websiteMonitoringResetCopy: document.getElementById('website-monitoring-reset-copy'),
+    websiteMonitoringResetCheck: document.getElementById('website-monitoring-reset-check'),
+    websiteMonitoringResetClose: document.getElementById('website-monitoring-reset-close'),
     websiteDetailPlatformTab: document.getElementById('website-detail-platform-tab'),
     websiteDetailPlatformTitle: document.getElementById('website-detail-platform-title'),
     websiteDetailPlatformSubtitle: document.getElementById('website-detail-platform-subtitle'),
@@ -3228,6 +3235,10 @@ function renderWebsiteDetail(site) {
         ['Inodes', hosting.inode_used == null ? 'Not synced' : `${hosting.inode_used} of ${hosting.inode_limit ?? '—'}`], ['Databases', hosting.database_count ?? 'Not synced'], ['Mailboxes', hosting.mailbox_count ?? 'Not synced'], ['PHP', hosting.php_version || latest.php_version || 'Unknown'], ['SSL', hosting.ssl_status || latest.ssl_status || 'Unknown'], ['Last hosting sync', formatDate(hosting.last_metrics_synced_at)],
     ].map(([label,value])=>`<div><div class="card-label">${escapeHtml(label)}</div><div class="site-name">${escapeHtml(String(value))}</div></div>`).join('');
     if (dom.websiteDetailPlatformTab) dom.websiteDetailPlatformTab.textContent = isCustomSite ? 'Website CMS' : 'WordPress';
+    // Reset: offered on any WordPress website whose WebStamp Site Agent plugin isn't connected right now
+    const monitoringBroken = !isCustomSite && Boolean(site.wordpress_enabled) && !site.agent_connected;
+    if (dom.websiteMonitoringReset) dom.websiteMonitoringReset.hidden = !monitoringBroken;
+    if (dom.websiteMonitoringResetPanel && Number(dom.websiteMonitoringResetPanel.dataset.websiteId) !== Number(site.id)) { dom.websiteMonitoringResetPanel.hidden = true; dom.websiteMonitoringResetPanel.dataset.websiteId = ''; }
     if (dom.websiteDetailPlatformTitle) dom.websiteDetailPlatformTitle.textContent = isCustomSite ? 'Web Stamp CMS' : 'WordPress';
     if (dom.websiteDetailPlatformSubtitle) dom.websiteDetailPlatformSubtitle.textContent = isCustomSite ? 'Health, leads and setup checks reported by the site’s /ws-agent endpoint.' : 'Core, plugin, theme and Site Agent information.';
     if (dom.websiteDetailWordpress && isCustomSite) {
@@ -11656,6 +11667,46 @@ if (dom.websiteAgentTokenClose) dom.websiteAgentTokenClose.addEventListener('cli
     if (dom.websiteAgentTokenPanel) dom.websiteAgentTokenPanel.hidden = true;
 });
 if (dom.websiteDetailBack) dom.websiteDetailBack.addEventListener('click', () => setActiveView(state.websiteDetailReturnView || 'websites'));
+if (dom.websiteMonitoringReset) dom.websiteMonitoringReset.addEventListener('click', async () => {
+    const site = state.currentWebsite;
+    if (!site?.id) return;
+    if (!window.confirm(`Reset monitoring for ${site.name || 'this website'}? A new connection token is created and the old one stops working, so you'll need to paste the new one into the WebStamp Site Agent plugin.`)) return;
+    dom.websiteMonitoringReset.disabled = true;
+    try {
+        const response = await api.post(`/api/websites/${site.id}/reset-monitoring`);
+        const token = response?.data?.data?.agent_token || '';
+        if (dom.websiteMonitoringResetToken) dom.websiteMonitoringResetToken.value = token;
+        setFormStatus(dom.websiteMonitoringResetStatus, 'New token created. The old token no longer works.');
+        if (dom.websiteMonitoringResetPanel) { dom.websiteMonitoringResetPanel.hidden = false; dom.websiteMonitoringResetPanel.dataset.websiteId = String(site.id); }
+        await loadWebsiteDetail(site.id).catch(() => {});
+        dom.websiteMonitoringResetToken?.focus(); dom.websiteMonitoringResetToken?.select();
+        showToast('Monitoring reset. Paste the new token into WordPress → Settings → WebStamp Agent.');
+    } catch (error) { showToast(getErrorMessage(error, 'Unable to reset monitoring.'), true); }
+    finally { dom.websiteMonitoringReset.disabled = false; }
+});
+if (dom.websiteMonitoringResetCopy) dom.websiteMonitoringResetCopy.addEventListener('click', async () => {
+    const field = dom.websiteMonitoringResetToken; const text = field?.value || '';
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); } catch (error) { field.focus(); field.select(); document.execCommand('copy'); }
+    showToast('Connection token copied.');
+});
+if (dom.websiteMonitoringResetClose) dom.websiteMonitoringResetClose.addEventListener('click', () => { if (dom.websiteMonitoringResetPanel) dom.websiteMonitoringResetPanel.hidden = true; });
+if (dom.websiteMonitoringResetCheck) dom.websiteMonitoringResetCheck.addEventListener('click', async () => {
+    const id = state.currentWebsite?.id;
+    if (!id) return;
+    const button = dom.websiteMonitoringResetCheck; const label = button.textContent;
+    button.disabled = true; button.textContent = 'Checking…';
+    try {
+        const response = await api.post(`/api/websites/${id}/check`);
+        const errors = response?.data?.data?.errors || [];
+        const failed = errors.includes('WordPress agent status is unavailable.');
+        setFormStatus(dom.websiteMonitoringResetStatus, failed ? 'The plugin still isn’t answering. Check it is active, the token was saved in Settings → WebStamp Agent, then try again.' : 'Connected. Monitoring is working again.', failed);
+        if (!failed && dom.websiteMonitoringResetPanel) dom.websiteMonitoringResetPanel.hidden = true;
+        await loadWebsiteDetail(id);
+        showToast(failed ? 'The WebStamp Site Agent plugin could not be reached yet.' : 'Monitoring connected.', failed);
+    } catch (error) { showToast(getErrorMessage(error, 'Website check failed.'), true); }
+    finally { button.disabled = false; button.textContent = label; }
+});
 if (dom.websiteDetailCheck) dom.websiteDetailCheck.addEventListener('click', async () => {
     if (!state.currentWebsite?.id) return;
     dom.websiteDetailCheck.disabled = true; dom.websiteDetailCheck.textContent = 'Checking…';

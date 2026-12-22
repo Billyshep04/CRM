@@ -147,6 +147,27 @@ class WebsiteController extends Controller
         ], 'message' => 'The old token is no longer valid.']);
     }
 
+    /**
+     * Start WordPress monitoring setup again when the WebStamp Site Agent plugin isn't connecting:
+     * a new token (the old one stops working), and the site goes back to "waiting for the plugin" until it reports in.
+     * Health history and incidents are kept.
+     */
+    public function resetMonitoring(Request $request, Website $website)
+    {
+        if ($website->isCustomCode() || ! $website->wordpress_enabled) {
+            return response()->json(['message' => 'Reset is for WordPress websites that use the WebStamp Site Agent plugin.'], 422);
+        }
+        $token = Str::random(64);
+        $website->update([
+            'agent_token_hash' => hash('sha256', $token), 'agent_token_encrypted' => $token,
+            'agent_last_seen_at' => null, 'agent_last_failed_at' => null, 'monitoring_enabled' => true,
+        ]);
+        WebsiteActivity::create(['website_id' => $website->id, 'created_by_user_id' => $request->user()?->id, 'type' => 'monitoring_reset', 'title' => 'Monitoring connection reset',
+            'description' => 'A new WebStamp Site Agent token was created. The previous token no longer works.', 'performed_at' => now(), 'visible_to_customer' => false]);
+
+        return response()->json(['data' => ['agent_token' => $token], 'message' => 'Monitoring reset. Paste the new token into the WebStamp Site Agent plugin.']);
+    }
+
     public function activity(Request $request, Website $website)
     {
         $data = $request->validate(['type' => ['required', 'string', 'max:80'], 'title' => ['required', 'string', 'max:255'], 'description' => ['nullable', 'string'], 'performed_at' => ['nullable', 'date'], 'visible_to_customer' => ['sometimes', 'boolean']]);

@@ -166,6 +166,37 @@ class WebsiteHostingManagementTest extends TestCase
         $this->withToken($token)->postJson("/api/website-agent/{$website->id}/status", [])->assertAccepted();
     }
 
+    public function test_admin_can_reset_wordpress_monitoring_with_a_new_token(): void
+    {
+        $admin = $this->user('admin');
+        $website = $this->website($this->customer(), ['wordpress_enabled' => true, 'monitoring_enabled' => true, 'agent_token_hash' => hash('sha256', 'old-token'), 'agent_token_encrypted' => 'old-token',
+            'agent_last_seen_at' => now()->subMonths(4), 'agent_last_failed_at' => now()->subHour()]);
+
+        $token = $this->actingAs($admin)->postJson("/api/websites/{$website->id}/reset-monitoring")
+            ->assertOk()->assertJsonStructure(['data' => ['agent_token']])->json('data.agent_token');
+
+        $fresh = $website->fresh();
+        $this->assertNotSame('old-token', $token);
+        $this->assertSame(hash('sha256', $token), $fresh->agent_token_hash);
+        $this->assertNull($fresh->agent_last_seen_at);
+        $this->assertNull($fresh->agent_last_failed_at);
+        $this->assertTrue((bool) $fresh->monitoring_enabled);
+        $this->assertDatabaseHas('website_activities', ['website_id' => $website->id, 'type' => 'monitoring_reset']);
+        $this->withToken('old-token')->postJson("/api/website-agent/{$website->id}/status", [])->assertUnauthorized();
+        $this->withToken($token)->postJson("/api/website-agent/{$website->id}/status", [])->assertAccepted();
+        $this->assertNotNull($website->fresh()->agent_last_seen_at);
+    }
+
+    public function test_monitoring_reset_is_only_for_wordpress_sites_and_admins(): void
+    {
+        $custom = $this->website($this->customer(), ['platform' => 'custom', 'wordpress_enabled' => false, 'agent_token_hash' => hash('sha256', 'keep'), 'agent_token_encrypted' => 'keep']);
+        $this->actingAs($this->user('admin'))->postJson("/api/websites/{$custom->id}/reset-monitoring")->assertStatus(422);
+        $this->assertSame(hash('sha256', 'keep'), $custom->fresh()->agent_token_hash);
+
+        $wordpress = $this->website($this->customer(), ['wordpress_enabled' => true]);
+        $this->actingAs($this->user('staff'))->postJson("/api/websites/{$wordpress->id}/reset-monitoring")->assertForbidden();
+    }
+
     public function test_successful_agent_check_moves_site_to_linked_and_it_stays_linked_when_stale(): void
     {
         config(['website-audits.enforce_public_networks' => false]);
