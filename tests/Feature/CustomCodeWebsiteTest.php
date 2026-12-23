@@ -148,6 +148,56 @@ class CustomCodeWebsiteTest extends TestCase
         $this->assertNotNull($website->fresh()->agent_last_failed_at);
     }
 
+    public function test_monitor_restores_a_missing_ws_config_over_cpanel_and_reconnects(): void
+    {
+        config(['website-audits.enforce_public_networks' => false]);
+        $server = HostingServer::create(['name' => 'Krystal', 'provider' => 'krystal', 'api_type' => 'whm', 'hostname' => 'whm.example.test', 'credentials' => ['username' => 'reseller', 'token' => 'secret']]);
+        $account = \App\Models\HostingAccount::create(['hosting_server_id' => $server->id, 'external_id' => 'roofco1', 'username' => 'roofco1', 'primary_domain' => 'roofs.example', 'domains' => ['roofs.example'], 'last_synced_at' => now()]);
+        $state = (object) ['files' => []];
+        Http::fake(function ($request) use ($state) {
+            $url = $request->url();
+            if (str_contains($url, '/uapi_cpanel')) {
+                if ($request['cpanel.function'] === 'save_file_content') $state->files[] = $request->data();
+                $data = $request['cpanel.function'] === 'get_user_information' ? ['home' => '/home/roofco1'] : null;
+                return Http::response(['metadata' => ['result' => 1], 'data' => ['uapi' => ['status' => 1, 'errors' => null, 'messages' => null, 'data' => $data]]]);
+            }
+            if ($url === 'https://roofs.example/ws-agent') return $state->files ? Http::response($this->agentPayload()) : Http::response(['error' => 'not_configured'], 404);
+            return Http::response('<html>Roofs</html>', 200);
+        });
+        $website = $this->customWebsite(['domain' => 'roofs.example', 'production_domain' => 'roofs.example', 'environment' => 'production', 'login_url' => 'https://roofs.example/ws-admin/',
+            'hosting_enabled' => true, 'hosting_server_id' => $server->id, 'hosting_account_id' => $account->id, 'agent_last_seen_at' => now()->subDays(2)]);
+
+        $check = app(WebsiteMonitor::class)->check($website, 'manual');
+
+        $this->assertSame([], array_values(array_filter($check->errors ?? [], fn ($e) => str_contains($e, 'status endpoint') || str_contains($e, 'ws-config'))));
+        $this->assertCount(1, $state->files);
+        $this->assertSame('/home/roofco1/public_html', $state->files[0]['dir']);
+        $config = $this->requireConfig($state->files[0]['content']);
+        $this->assertFalse($config['staging']);
+        $this->assertSame($website->agent_token_hash, $config['crm_agent_token_hash']);
+        $this->assertDatabaseHas('website_activities', ['website_id' => $website->id, 'type' => 'site_config_restored']);
+        $this->assertTrue($website->fresh()->agent_last_seen_at->isToday());
+
+        // If the file goes missing again within 6 hours, the CRM doesn't keep rewriting it
+        $state->files = [];
+        $again = app(WebsiteMonitor::class)->check($website->fresh(), 'manual');
+        $this->assertSame([], $state->files);
+        $this->assertContains('Website connection settings (ws-config.php) are missing.', $again->errors);
+    }
+
+    public function test_missing_ws_config_without_a_hosting_connection_says_so(): void
+    {
+        config(['website-audits.enforce_public_networks' => false]);
+        Http::fake(['https://roofs.example/ws-agent' => Http::response(['error' => 'not_configured'], 404), 'https://roofs.example*' => Http::response('OK', 200)]);
+        $website = $this->customWebsite(['domain' => 'roofs.example', 'login_url' => 'https://roofs.example/ws-admin/']);
+
+        $check = app(WebsiteMonitor::class)->check($website, 'manual');
+
+        $this->assertContains('Website connection settings (ws-config.php) are missing.', $check->errors);
+        $this->assertContains('Website status endpoint is unavailable.', $check->errors);
+        $this->assertNotNull($website->fresh()->agent_last_failed_at);
+    }
+
     public function test_regenerating_a_custom_site_token_returns_the_config_file_to_upload(): void
     {
         $admin = $this->user('admin');

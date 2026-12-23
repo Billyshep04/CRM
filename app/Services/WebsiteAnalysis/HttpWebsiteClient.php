@@ -74,6 +74,7 @@ class HttpWebsiteClient
             ->connectTimeout((int) config('website-audits.connect_timeout_seconds', 5))
             ->withOptions(['allow_redirects' => false, 'verify' => true])->get($url);
         if (in_array($response->status(), [401, 403], true)) throw new RuntimeException('The website agent rejected the monitoring identity.');
+        if ($response->status() === 404 && $response->json('error') === 'not_configured') throw new WebsiteAgentNotConfiguredException('The website has no CRM connection settings (ws-config.php).');
         if ($response->status() === 404) throw new RuntimeException('The website agent route is unavailable.');
         if (!$response->successful()) throw new RuntimeException('The authenticated website agent did not return a successful response.');
         $payload = $response->json();
