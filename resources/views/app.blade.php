@@ -13,6 +13,19 @@
         @vite(['resources/css/app.css', 'resources/js/app.js'])
     </head>
     <body data-auth="guest">
+        <script>
+            try {
+                if (localStorage.getItem('auth_token')) document.body.dataset.booting = 'true';
+                var storedTheme = localStorage.getItem('theme_preference');
+                if (storedTheme) document.documentElement.dataset.theme = storedTheme;
+            } catch (e) {}
+        </script>
+        <div class="app-loader" role="status" aria-live="polite">
+            <div class="app-loader-inner">
+                <div class="app-loader-spinner" aria-hidden="true"></div>
+                <div class="app-loader-text">Loading your account…</div>
+            </div>
+        </div>
         <div class="ambient-gradient"></div>
 
         <div class="auth-shell guest-only">
