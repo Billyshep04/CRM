@@ -4,9 +4,12 @@ namespace App\Services\Websites;
 
 use App\Models\HostingMetricSnapshot;
 use App\Models\Website;
+use App\Models\WebsiteActivity;
 use App\Models\WebsiteHealthCheck;
+use App\Services\Hosting\CustomSiteConfigWriter;
 use App\Services\Hosting\HostingProviderManager;
 use App\Services\WebsiteAnalysis\HttpWebsiteClient;
+use App\Services\WebsiteAnalysis\WebsiteAgentNotConfiguredException;
 use Throwable;
 
 class WebsiteMonitor
@@ -44,7 +47,16 @@ class WebsiteMonitor
         if (in_array($type, ['full', 'manual'], true) && $website->isCustomCode() && $website->agent_token_encrypted) {
             $agentAttempted = true;
             try {
-                $agent = $this->client->fetchJson($this->publicUrl($website).'/ws-agent', $website->agent_token_encrypted);
+                try {
+                    $agent = $this->client->fetchJson($this->publicUrl($website).'/ws-agent', $website->agent_token_encrypted);
+                } catch (WebsiteAgentNotConfiguredException $missing) {
+                    // ws-config.php has gone from the site: write it again over cPanel when the CRM can, then ask once more
+                    if (! $this->restoreCustomSiteConfig($website)) {
+                        $errors[] = 'Website connection settings (ws-config.php) are missing.';
+                        throw $missing;
+                    }
+                    $agent = $this->client->fetchJson($this->publicUrl($website).'/ws-agent', $website->agent_token_encrypted);
+                }
                 if (($agent['platform'] ?? null) !== 'webstamp-cms') {
                     throw new \RuntimeException('The website status endpoint did not identify itself as the Web Stamp CMS.');
                 }
@@ -119,6 +131,28 @@ class WebsiteMonitor
             $this->incidents->sync($website, 'site_setup_problem', $critical !== '', 'warning', 'Website setup problem', $critical ?: 'The website reported a setup problem.');
         }
         return $check->fresh();
+    }
+
+    /**
+     * Writes ws-config.php back onto a custom code site's Krystal hosting when the site says it is missing.
+     * At most once every 6 hours per site, so a site whose files live somewhere else isn't rewritten on every check.
+     */
+    private function restoreCustomSiteConfig(Website $website): bool
+    {
+        $website->loadMissing(['hostingServer', 'hostingAccount']);
+        if (! $website->agent_token_hash || ! $website->hasVerifiedHostingConnection()) return false;
+        $recent = WebsiteActivity::where('website_id', $website->id)->where('type', 'site_config_restored')->where('performed_at', '>=', now()->subHours(6))->exists();
+        if ($recent) return false;
+        try {
+            $writer = app(CustomSiteConfigWriter::class);
+            $writer->write($website->hostingServer, $website->hostingAccount, $writer->configFor($website));
+        } catch (Throwable) {
+            return false;
+        }
+        WebsiteActivity::create(['website_id' => $website->id, 'type' => 'site_config_restored', 'title' => 'Website connection settings restored',
+            'description' => 'The website said its ws-config.php was missing, so the CRM wrote it again to the hosting account.', 'performed_at' => now(), 'visible_to_customer' => false]);
+
+        return true;
     }
 
     /**

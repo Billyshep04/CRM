@@ -2755,7 +2755,8 @@ async function loadManagedWebsites() {
                     ? `<span class="setup-pill ${site.agent_connected ? 'setup-pill-success' : 'setup-pill-danger'}"><span class="connection-dot ${site.agent_connected ? 'connected' : 'disconnected'}"></span>${site.agent_connected ? 'Monitoring connected' : 'Monitoring offline'}</span>`
                     : '<span class="setup-pill setup-pill-warning">Monitoring not connected</span>')
                 : '<span class="setup-pill">Monitoring not required</span>';
-            const tokenAction = !site.agent_linked && usesAgent && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-get-agent-token="${site.id}" data-site-name="${escapeHtml(site.name)}" data-site-platform="${escapeHtml(site.platform || '')}">${isCustom ? 'Connect monitoring' : 'Install monitoring'}</button>` : '';
+            // Offered before the first connection, and again whenever a linked site has stopped reporting
+            const tokenAction = !site.agent_connected && usesAgent && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-get-agent-token="${site.id}" data-site-name="${escapeHtml(site.name)}" data-site-platform="${escapeHtml(site.platform || '')}">${site.agent_linked ? 'Reconnect monitoring' : (isCustom ? 'Connect monitoring' : 'Install monitoring')}</button>` : '';
             const monitoringAction = usesAgent && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-check-website="${site.id}">${site.agent_connected ? 'Check monitoring' : 'Check connection'}</button>` : '';
             const cpanelAction = isKrystalHosted && state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-open-website-cpanel="${site.hosting_account_id}">Open cPanel</button>` : '';
             const editAction = state.role === 'admin' ? `<button class="btn btn-outline btn-small" data-edit-website="${site.id}">Edit</button>` : '';
@@ -11645,6 +11646,7 @@ if (dom.websitesList) dom.websitesList.addEventListener('click', async (event) =
         const errors = response?.data?.data?.errors || [];
         await loadManagedWebsites();
         if (errors.includes('WordPress agent status is unavailable.')) showToast('The monitoring plugin could not be reached. Check the saved token and try again.', true);
+        else if (errors.includes('Website connection settings (ws-config.php) are missing.')) showToast('The website is missing its ws-config.php and the CRM could not write it automatically. Select Reconnect monitoring to get the file, then check again.', true);
         else if (errors.includes('Website status endpoint is unavailable.')) showToast('The website status endpoint (/ws-agent) did not answer. Check the website files are uploaded and ws-config.php holds the current connection.', true);
         else showToast('Monitoring connected and website status updated.');
     }
