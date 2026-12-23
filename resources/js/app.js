@@ -849,6 +849,24 @@ const viewMeta = {
     },
 };
 
+function setBooting(isBooting) {
+    if (isBooting) {
+        dom.body.dataset.booting = 'true';
+    } else {
+        delete dom.body.dataset.booting;
+    }
+}
+
+// Waits for the panels a view started loading, but never longer than maxWait,
+// so the loading screen cannot get stuck if a request hangs.
+function waitForViewLoad(maxWait = 10000) {
+    const pending = state.viewLoad || Promise.resolve();
+    return Promise.race([
+        pending,
+        new Promise((resolve) => window.setTimeout(resolve, maxWait)),
+    ]);
+}
+
 function setAuthState(isAuthenticated) {
     dom.body.dataset.auth = isAuthenticated ? 'authenticated' : 'guest';
 }
@@ -1079,26 +1097,28 @@ function setActiveView(view) {
     if (view === 'customer-detail' && state.currentCustomer?.id) {
         loadCustomerDetail(state.currentCustomer.id);
     }
+    const portalLoads = [];
     if (view === 'portal') {
-        loadPortalInvoices();
-        loadPortalJobs();
-        loadPortalSubscriptions();
-        loadPortalWebsites();
-        loadPortalForms();
-        loadPortalProposals();
+        portalLoads.push(
+            loadPortalInvoices(),
+            loadPortalJobs(),
+            loadPortalSubscriptions(),
+            loadPortalWebsites(),
+            loadPortalForms(),
+            loadPortalProposals(),
+        );
     }
     if (view === 'portal-proposals') {
-        loadPortalProposals();
+        portalLoads.push(loadPortalProposals());
     }
     if (view === 'portal-websites') {
-        loadPortalWebsites();
-        loadPortalSeoReports();
-        loadPortalSocialReports();
+        portalLoads.push(loadPortalWebsites(), loadPortalSeoReports(), loadPortalSocialReports());
     }
-    if (view === 'portal-website-detail' && state.currentPortalWebsite?.id) loadPortalWebsiteDetail(state.currentPortalWebsite.id);
+    if (view === 'portal-website-detail' && state.currentPortalWebsite?.id) portalLoads.push(loadPortalWebsiteDetail(state.currentPortalWebsite.id));
     if (view === 'portal-forms') {
-        loadPortalForms();
+        portalLoads.push(loadPortalForms());
     }
+    state.viewLoad = Promise.allSettled(portalLoads);
     if (view === 'portal-admin') {
         populatePortalProfileForm(state.user);
     }
@@ -3554,6 +3574,7 @@ async function loadSession() {
         return;
     }
 
+    setBooting(true);
     setToken(token);
 
     try {
@@ -3571,6 +3592,7 @@ async function loadSession() {
 
         if (role === 'customer') {
             if (!restoreViewFromUrl(role)) setActiveView('portal');
+            await waitForViewLoad();
         } else {
             loadCustomerOptions();
             if (!restoreViewFromUrl(role)) setActiveView('dashboard');
@@ -3580,6 +3602,8 @@ async function loadSession() {
         setToken(null);
         setAuthState(false);
         setRole('guest');
+    } finally {
+        setBooting(false);
     }
 }
 
@@ -3604,6 +3628,7 @@ async function handleLogin(event) {
     try {
         const response = await api.post('/api/auth/login', payload);
         state.user = response.data.user;
+        setBooting(true);
         setToken(response.data.token);
         const role = resolveRole(response.data.user);
         setRole(role);
@@ -3614,6 +3639,7 @@ async function handleLogin(event) {
         await Promise.all([loadPreferences(), loadBrand()]);
         if (role === 'customer') {
             setActiveView('portal');
+            await waitForViewLoad();
         } else {
             setActiveView('dashboard');
             loadStaffStats();
@@ -3624,6 +3650,7 @@ async function handleLogin(event) {
             dom.loginError.style.color = '#ef4444';
         }
     } finally {
+        setBooting(false);
         if (submitButton) submitButton.disabled = false;
     }
 }
