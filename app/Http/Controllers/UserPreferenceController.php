@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\UserPreference;
+use App\Models\Website;
 use Illuminate\Http\Request;
 
 class UserPreferenceController extends Controller
@@ -101,6 +102,23 @@ class UserPreferenceController extends Controller
         return $this->normalizeDashboardTiles($storedTiles);
     }
 
+    /**
+     * The one website shown on the dashboard. Kept inside the monthly_finance_boxes
+     * JSON, like the dashboard tiles, so it needs no new column.
+     */
+    private function dashboardWebsiteIdFor(?UserPreference $preference): ?int
+    {
+        $stored = is_array($preference?->monthly_finance_boxes)
+            ? ($preference->monthly_finance_boxes['dashboard_website_id'] ?? null)
+            : null;
+
+        if (! is_numeric($stored)) {
+            return null;
+        }
+
+        return Website::query()->whereKey((int) $stored)->exists() ? (int) $stored : null;
+    }
+
     public function show(Request $request)
     {
         $user = $request->user();
@@ -115,6 +133,7 @@ class UserPreferenceController extends Controller
             'theme' => $preference?->theme ?? 'light',
             'monthly_finance_boxes' => $monthlyFinanceBoxes,
             'dashboard_tiles' => $this->dashboardTilesFor($preference),
+            'dashboard_website_id' => $this->dashboardWebsiteIdFor($preference),
         ]);
     }
 
@@ -137,6 +156,7 @@ class UserPreferenceController extends Controller
             'dashboard_tiles.potential_mrr' => ['sometimes', 'boolean'],
             'dashboard_tiles.pipeline_value' => ['sometimes', 'boolean'],
             'dashboard_tiles.open_opportunities' => ['sometimes', 'boolean'],
+            'dashboard_website_id' => ['sometimes', 'nullable', 'integer', 'exists:websites,id'],
         ]);
 
         $user = $request->user();
@@ -146,7 +166,8 @@ class UserPreferenceController extends Controller
 
         if (!array_key_exists('theme', $validated)
             && !array_key_exists('monthly_finance_boxes', $validated)
-            && !array_key_exists('dashboard_tiles', $validated)) {
+            && !array_key_exists('dashboard_tiles', $validated)
+            && !array_key_exists('dashboard_website_id', $validated)) {
             return response()->json([
                 'message' => 'No preference fields supplied.',
             ], 422);
@@ -173,9 +194,11 @@ class UserPreferenceController extends Controller
             $currentBoxes = $this->normalizeMonthlyFinanceBoxes($preference->monthly_finance_boxes);
             $incomingBoxes = $this->normalizeMonthlyFinanceBoxes($validated['monthly_finance_boxes']);
             $storedMonthlyFinanceBoxes = $preference->monthly_finance_boxes;
-            if (is_array($storedMonthlyFinanceBoxes)
-                && array_key_exists('dashboard_tiles', $storedMonthlyFinanceBoxes)) {
-                $incomingBoxes['dashboard_tiles'] = $storedMonthlyFinanceBoxes['dashboard_tiles'];
+            foreach (['dashboard_tiles', 'dashboard_website_id'] as $dashboardKey) {
+                if (is_array($storedMonthlyFinanceBoxes)
+                    && array_key_exists($dashboardKey, $storedMonthlyFinanceBoxes)) {
+                    $incomingBoxes[$dashboardKey] = $storedMonthlyFinanceBoxes[$dashboardKey];
+                }
             }
             if ($currentBoxes !== $incomingBoxes) {
                 $updates['monthly_finance_boxes'] = $incomingBoxes;
@@ -194,6 +217,17 @@ class UserPreferenceController extends Controller
             }
         }
 
+        if (array_key_exists('dashboard_website_id', $validated)) {
+            $incomingWebsiteId = $validated['dashboard_website_id'] === null ? null : (int) $validated['dashboard_website_id'];
+            $monthlyFinanceBoxes = $updates['monthly_finance_boxes']
+                ?? $preference->monthly_finance_boxes
+                ?? $defaultBoxes;
+            if (($monthlyFinanceBoxes['dashboard_website_id'] ?? null) !== $incomingWebsiteId) {
+                $monthlyFinanceBoxes['dashboard_website_id'] = $incomingWebsiteId;
+                $updates['monthly_finance_boxes'] = $monthlyFinanceBoxes;
+            }
+        }
+
         if ($updates !== []) {
             $preference->update($updates);
         }
@@ -202,6 +236,7 @@ class UserPreferenceController extends Controller
             'theme' => $preference->theme,
             'monthly_finance_boxes' => $this->normalizeMonthlyFinanceBoxes($preference->monthly_finance_boxes),
             'dashboard_tiles' => $this->dashboardTilesFor($preference),
+            'dashboard_website_id' => $this->dashboardWebsiteIdFor($preference),
         ]);
     }
 }

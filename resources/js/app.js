@@ -1,5 +1,6 @@
 import './bootstrap';
 import { initEmailMarketing } from './email-marketing';
+import { renderInteractiveChart, compactCurrency, compactCount } from './interactive-chart';
 
 const authKey = 'auth_token';
 const themeKey = 'theme_preference';
@@ -33,6 +34,20 @@ const dom = {
     dashboardProfit: document.getElementById('dashboard-profit'),
     dashboardProfitChart: document.getElementById('dashboard-profit-chart'),
     dashboardProfitChartRange: document.getElementById('dashboard-profit-chart-range'),
+    dashboardProfitChartTitle: document.getElementById('dashboard-profit-chart-title'),
+    dashboardProfitSummary: document.getElementById('dashboard-profit-summary'),
+    dashboardProfitYearPrev: document.getElementById('dashboard-profit-year-prev'),
+    dashboardProfitYearNext: document.getElementById('dashboard-profit-year-next'),
+    dashboardProfitYearLabel: document.getElementById('dashboard-profit-year-label'),
+    dashboardWebsiteCard: document.getElementById('dashboard-website-card'),
+    dashboardWebsiteTitle: document.getElementById('dashboard-website-title'),
+    dashboardWebsiteSubtitle: document.getElementById('dashboard-website-subtitle'),
+    dashboardWebsiteBody: document.getElementById('dashboard-website-body'),
+    dashboardWebsiteSelect: document.getElementById('dashboard-website-select'),
+    dashboardWebsiteChange: document.getElementById('dashboard-website-change'),
+    dashboardWebsitePicker: document.getElementById('dashboard-website-picker'),
+    dashboardWebsiteOpen: document.getElementById('dashboard-website-open'),
+    dashboardWebsiteRange: document.getElementById('dashboard-website-range'),
     dashboardPotentialMrr: document.getElementById('dashboard-potential-mrr'),
     dashboardOpportunityValue: document.getElementById('dashboard-opportunity-value'),
     dashboardOpportunityCount: document.getElementById('dashboard-opportunity-count'),
@@ -561,7 +576,6 @@ const invoiceTables = {
 };
 
 const api = window.axios;
-const dashboardProfitYear = 2026;
 let toastTimer = null;
 let portalWebsiteLoadSequence = 0;
 
@@ -591,6 +605,9 @@ const state = {
     role: 'guest',
     user: null,
     analyticsRange: '28d',
+    analyticsMetric: 'sessions',
+    profitChart: { year: new Date().getFullYear(), metric: 'profit', payload: undefined },
+    dashboardWebsite: { id: null, range: '28d', metric: 'sessions', sites: null, loadSequence: 0 },
     customers: [],
     customerOptions: [],
     jobs: [],
@@ -1557,6 +1574,7 @@ async function loadPreferences() {
             ? storedDashboardTiles.tiles
             : serverDashboardTiles;
         storeDashboardTileVisibility(state.dashboardTileVisibility, storedDashboardTiles?.pending === true);
+        setDashboardWebsiteFromPreference(response?.data?.dashboard_website_id);
         localStorage.setItem(themeKey, theme);
         setTheme(theme);
         applyMonthlyFinanceBoxVisibility();
@@ -1567,7 +1585,15 @@ async function loadPreferences() {
         state.dashboardTileVisibility = storedDashboardTiles?.tiles ?? { ...dashboardTileDefaults };
         applyMonthlyFinanceBoxVisibility();
         applyDashboardTileVisibility();
+        setDashboardWebsiteFromPreference(localStorage.getItem(`dashboard_website_${state.user?.id || 'guest'}`));
     }
+}
+
+function setDashboardWebsiteFromPreference(value) {
+    const id = Number(value) || null;
+    state.dashboardWebsite.id = id;
+    state.dashboardWebsite.preferenceLoaded = true;
+    localStorage.setItem(`dashboard_website_${state.user?.id || 'guest'}`, id ? String(id) : '');
 }
 
 async function saveTheme(theme) {
@@ -1663,69 +1689,256 @@ async function calculateDashboardMetrics() {
     };
 }
 
-async function calculateWeeklyProfit(year = dashboardProfitYear) {
+async function calculateWeeklyProfit(year = state.profitChart.year) {
     const response = await api.get(`/api/stats/profit-weekly?year=${year}`);
     return response?.data ?? {};
 }
 
-function renderProfitChart(payload = null) {
-    if (!dom.dashboardProfitChart) return;
+const PROFIT_CHART_METRICS = {
+    profit: 'Profit',
+    revenue: 'Revenue',
+    costs: 'Costs',
+};
 
-    const startDate = payload?.start_date ?? `${dashboardProfitYear}-01-01`;
-    const endDate = payload?.end_date ?? `${dashboardProfitYear}-12-31`;
+function chartDateLabel(value, options = { day: 'numeric', month: 'short' }) {
+    if (!value) return '';
+    const date = new Date(`${String(value).slice(0, 10)}T12:00:00`);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleDateString('en-GB', options);
+}
+
+function syncProfitChartControls() {
+    const { year, metric } = state.profitChart;
+    const currentYear = new Date().getFullYear();
+    if (dom.dashboardProfitChartTitle) dom.dashboardProfitChartTitle.textContent = `Weekly ${PROFIT_CHART_METRICS[metric].toLowerCase()} (${year})`;
+    if (dom.dashboardProfitYearLabel) dom.dashboardProfitYearLabel.textContent = String(year);
+    if (dom.dashboardProfitYearNext) dom.dashboardProfitYearNext.disabled = year >= currentYear;
+    if (dom.dashboardProfitYearPrev) dom.dashboardProfitYearPrev.disabled = year <= 2000;
+    document.querySelectorAll('[data-profit-metric]').forEach((button) => {
+        const active = button.dataset.profitMetric === metric;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+}
+
+function renderProfitChart(payload = state.profitChart.payload) {
+    if (!dom.dashboardProfitChart) return;
+    state.profitChart.payload = payload;
+    syncProfitChartControls();
+
+    const { year, metric } = state.profitChart;
+    const startDate = payload?.start_date ?? `${year}-01-01`;
+    const endDate = payload?.end_date ?? `${year}-12-31`;
     if (dom.dashboardProfitChartRange) {
-        dom.dashboardProfitChartRange.textContent = `${formatDateWithYear(startDate)} to ${formatDateWithYear(endDate)}`;
+        dom.dashboardProfitChartRange.textContent = `${formatDateWithYear(startDate)} to ${formatDateWithYear(endDate)} · hover or tap the chart to see each week`;
     }
 
     const weeks = Array.isArray(payload?.weeks) ? payload.weeks : [];
     if (!weeks.length) {
-        dom.dashboardProfitChart.innerHTML = '<div class="profit-chart-empty">No weekly profit data yet.</div>';
+        if (dom.dashboardProfitSummary) dom.dashboardProfitSummary.innerHTML = '';
+        dom.dashboardProfitChart.innerHTML = `<div class="ichart-empty">${payload === null ? 'Weekly profit could not be loaded.' : 'No weekly profit data yet.'}</div>`;
         return;
     }
 
-    const chartWidth = 900;
-    const chartHeight = 240;
-    const padding = {
-        top: 16,
-        right: 14,
-        bottom: 26,
-        left: 14,
-    };
-    const plotWidth = chartWidth - padding.left - padding.right;
-    const plotHeight = chartHeight - padding.top - padding.bottom;
-    const clampedProfits = weeks.map((week) => Math.max(Number(week?.profit ?? 0), 0));
-    const maxProfit = Math.max(...clampedProfits, 0);
-    const pointCount = weeks.length;
-    const denominator = maxProfit > 0 ? maxProfit : 1;
-    const bottomY = padding.top + plotHeight;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const currentIndex = weeks.findIndex((week) => week.week_start <= today && today <= week.week_end);
+    // For the year in progress, averages only count the weeks that have started.
+    const elapsed = currentIndex >= 0 ? weeks.slice(0, currentIndex + 1) : weeks.filter((week) => week.week_start <= today);
+    const counted = elapsed.length ? elapsed : weeks;
+    const valueOf = (week) => Number(week?.[metric] ?? 0);
+    const total = counted.reduce((sum, week) => sum + valueOf(week), 0);
+    const best = counted.reduce((top, week) => (valueOf(week) > valueOf(top) ? week : top), counted[0]);
+    const worst = counted.reduce((low, week) => (valueOf(week) < valueOf(low) ? week : low), counted[0]);
+    const losingWeeks = counted.filter((week) => Number(week.profit ?? 0) < 0).length;
+    const weekName = (week) => `w/c ${chartDateLabel(week.week_start)}`;
+    const tone = (value) => (metric === 'costs' ? '' : value < 0 ? 'negative' : value > 0 ? 'positive' : '');
+    const label = PROFIT_CHART_METRICS[metric];
+    const summary = [
+        [`${label} ${currentIndex >= 0 ? 'so far' : 'for the year'}`, formatCurrency(total), `${counted.length} week${counted.length === 1 ? '' : 's'}`, tone(total)],
+        ['Average week', formatCurrency(total / counted.length), metric === 'profit' && losingWeeks ? `${losingWeeks} losing week${losingWeeks === 1 ? '' : 's'}` : 'Across those weeks', tone(total)],
+        [metric === 'costs' ? 'Highest week' : 'Best week', formatCurrency(valueOf(best)), weekName(best), tone(valueOf(best))],
+        [metric === 'costs' ? 'Lowest week' : 'Worst week', formatCurrency(valueOf(worst)), weekName(worst), tone(valueOf(worst))],
+    ];
+    if (currentIndex >= 0) {
+        summary.push(['This week', formatCurrency(valueOf(weeks[currentIndex])), weekName(weeks[currentIndex]), tone(valueOf(weeks[currentIndex]))]);
+    }
+    if (dom.dashboardProfitSummary) {
+        dom.dashboardProfitSummary.innerHTML = summary.map(([name, value, meta, valueTone]) => `
+            <div class="chart-stat"><span>${escapeHtml(name)}</span><strong class="${valueTone}">${escapeHtml(value)}</strong><small>${escapeHtml(meta)}</small></div>
+        `).join('');
+    }
 
-    const points = clampedProfits.map((profit, index) => {
-        const x = pointCount > 1
-            ? padding.left + (index * plotWidth) / (pointCount - 1)
-            : padding.left + plotWidth / 2;
-        const y = bottomY - (profit / denominator) * plotHeight;
-        return { x, y };
+    renderInteractiveChart(dom.dashboardProfitChart, {
+        seriesLabel: label,
+        ariaLabel: `Weekly ${label.toLowerCase()} for ${year}`,
+        height: 260,
+        highlightIndex: currentIndex >= 0 ? currentIndex : null,
+        formatValue: formatCurrency,
+        formatAxis: compactCurrency,
+        points: weeks.map((week) => ({
+            label: `${chartDateLabel(week.week_start)} – ${chartDateLabel(week.week_end, { day: 'numeric', month: 'short', year: 'numeric' })}`,
+            axisLabel: chartDateLabel(week.week_start),
+            value: valueOf(week),
+            details: Object.entries(PROFIT_CHART_METRICS)
+                .filter(([key]) => key !== metric)
+                .map(([key, name]) => [name, formatCurrency(Number(week[key] ?? 0)), key === 'profit' && Number(week.profit) < 0 ? 'negative' : '']),
+        })),
     });
+}
 
-    const pointsText = points.map((point) => `${point.x},${point.y}`).join(' ');
-    const firstPoint = points[0];
-    const lastPoint = points[points.length - 1];
-    const areaPoints = `${firstPoint.x},${bottomY} ${pointsText} ${lastPoint.x},${bottomY}`;
-    const startLabel = formatDate(weeks[0]?.week_start);
-    const endLabel = formatDate(weeks[weeks.length - 1]?.week_end);
+async function loadProfitChart() {
+    const year = state.profitChart.year;
+    syncProfitChartControls();
+    if (dom.dashboardProfitChart && !dom.dashboardProfitChart.querySelector('.ichart')) {
+        dom.dashboardProfitChart.innerHTML = '<div class="ichart-empty">Loading weekly profit…</div>';
+    }
+    try {
+        const payload = await calculateWeeklyProfit(year);
+        if (state.profitChart.year === year) renderProfitChart(payload);
+    } catch (error) {
+        if (state.profitChart.year === year) renderProfitChart(null);
+    }
+}
 
-    dom.dashboardProfitChart.innerHTML = `
-        <svg class="profit-chart-svg" viewBox="0 0 ${chartWidth} ${chartHeight}" role="img" aria-label="Weekly profit chart for ${dashboardProfitYear}">
-            <line class="profit-chart-baseline" x1="${padding.left}" y1="${bottomY}" x2="${chartWidth - padding.right}" y2="${bottomY}"></line>
-            <polygon class="profit-chart-area" points="${areaPoints}"></polygon>
-            <polyline class="profit-chart-line" points="${pointsText}"></polyline>
-        </svg>
-        <div class="profit-chart-axis">
-            <span>${escapeHtml(startLabel)}</span>
-            <span>Peak ${escapeHtml(formatCurrency(maxProfit))}</span>
-            <span>${escapeHtml(endLabel)}</span>
-        </div>
-    `;
+/* ---------- Dashboard website (one chosen website and its traffic) ---------- */
+
+async function loadDashboardWebsiteOptions(force = false) {
+    const picker = state.dashboardWebsite;
+    if (!force && Array.isArray(picker.sites)) return picker.sites;
+    const response = await api.get('/api/websites', { params: { per_page: 500 } });
+    picker.sites = (response?.data?.data ?? [])
+        .map((site) => ({ id: Number(site.id), name: site.name || site.current_domain || site.domain || `Website ${site.id}`, domain: site.current_domain || site.domain || '', analytics: Boolean(site.google_analytics_property_id) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    return picker.sites;
+}
+
+async function fillDashboardWebsiteSelect() {
+    const select = dom.dashboardWebsiteSelect;
+    if (!select) return;
+    select.disabled = true;
+    select.innerHTML = '<option value="">Loading websites…</option>';
+    try {
+        const sites = await loadDashboardWebsiteOptions();
+        const current = state.dashboardWebsite.id;
+        select.innerHTML = `<option value="">${sites.length ? 'Choose a website…' : 'No websites in the CRM yet'}</option>`
+            + sites.map((site) => `<option value="${site.id}" ${site.id === current ? 'selected' : ''}>${escapeHtml(site.name)}${site.domain && site.domain !== site.name ? ` (${escapeHtml(site.domain)})` : ''}${site.analytics ? '' : ' · no Analytics'}</option>`).join('');
+        select.disabled = !sites.length;
+    } catch (error) {
+        select.innerHTML = '<option value="">Websites could not be loaded</option>';
+    }
+}
+
+function setDashboardWebsitePickerOpen(isOpen) {
+    if (!dom.dashboardWebsitePicker) return;
+    dom.dashboardWebsitePicker.hidden = !isOpen;
+    if (dom.dashboardWebsiteChange) {
+        dom.dashboardWebsiteChange.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        dom.dashboardWebsiteChange.textContent = isOpen ? 'Cancel' : (state.dashboardWebsite.id ? 'Change website' : 'Choose website');
+    }
+    if (isOpen) fillDashboardWebsiteSelect().then(() => dom.dashboardWebsiteSelect?.focus());
+}
+
+async function saveDashboardWebsite(websiteId) {
+    const id = websiteId ? Number(websiteId) : null;
+    state.dashboardWebsite.id = id;
+    localStorage.setItem(`dashboard_website_${state.user?.id || 'guest'}`, id ? String(id) : '');
+    setDashboardWebsitePickerOpen(false);
+    loadDashboardWebsite();
+    try {
+        await api.put('/api/preferences', { dashboard_website_id: id });
+    } catch (error) {
+        showToast('Website saved on this device. Account sync is temporarily unavailable.', true);
+    }
+}
+
+function syncDashboardWebsiteRangeButtons() {
+    dom.dashboardWebsiteRange?.querySelectorAll('[data-dashboard-website-range]').forEach((button) => {
+        const active = button.dataset.dashboardWebsiteRange === state.dashboardWebsite.range;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+}
+
+async function loadDashboardWebsite() {
+    const card = dom.dashboardWebsiteCard;
+    if (!card || !['admin', 'staff'].includes(state.role) || !state.dashboardWebsite.preferenceLoaded) return;
+    const picker = state.dashboardWebsite;
+    const sequence = ++picker.loadSequence;
+    const body = dom.dashboardWebsiteBody;
+    syncDashboardWebsiteRangeButtons();
+    if (dom.dashboardWebsiteChange) dom.dashboardWebsiteChange.textContent = picker.id ? 'Change website' : 'Choose website';
+
+    if (!picker.id) {
+        if (dom.dashboardWebsiteTitle) dom.dashboardWebsiteTitle.textContent = 'Website traffic';
+        if (dom.dashboardWebsiteSubtitle) dom.dashboardWebsiteSubtitle.textContent = 'Pick one website to keep an eye on from the dashboard.';
+        if (dom.dashboardWebsiteOpen) dom.dashboardWebsiteOpen.hidden = true;
+        if (dom.dashboardWebsiteRange) dom.dashboardWebsiteRange.hidden = true;
+        body.innerHTML = '<div class="ichart-empty">No website chosen yet. Use “Choose website” to pick the one to show here.</div>';
+        return;
+    }
+
+    if (dom.dashboardWebsiteOpen) {
+        dom.dashboardWebsiteOpen.hidden = false;
+        dom.dashboardWebsiteOpen.dataset.dashboardOpenWebsite = String(picker.id);
+    }
+    if (!body.querySelector('.analytics-tiles')) body.innerHTML = '<div class="ichart-empty">Loading website traffic…</div>';
+
+    const [siteResult, analyticsResult] = await Promise.allSettled([
+        api.get(`/api/websites/${picker.id}`),
+        api.get(`/api/websites/${picker.id}/analytics`, { params: { range: picker.range } }),
+    ]);
+    if (sequence !== picker.loadSequence) return;
+
+    if (siteResult.status === 'rejected') {
+        const missing = siteResult.reason?.response?.status === 404;
+        if (dom.dashboardWebsiteTitle) dom.dashboardWebsiteTitle.textContent = 'Website traffic';
+        if (dom.dashboardWebsiteSubtitle) dom.dashboardWebsiteSubtitle.textContent = missing ? 'The chosen website is no longer in the CRM.' : 'The website could not be loaded.';
+        if (dom.dashboardWebsiteOpen) dom.dashboardWebsiteOpen.hidden = true;
+        if (dom.dashboardWebsiteRange) dom.dashboardWebsiteRange.hidden = true;
+        body.innerHTML = `<div class="ichart-empty">${missing ? 'Choose another website to show here.' : escapeHtml(getErrorMessage(siteResult.reason, 'Unable to load the website.'))}</div>`;
+        return;
+    }
+
+    const site = siteResult.value?.data?.data ?? siteResult.value?.data ?? {};
+    const domain = site.current_domain || site.domain || '';
+    const url = domain ? `https://${domain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}` : '';
+    if (dom.dashboardWebsiteTitle) dom.dashboardWebsiteTitle.textContent = site.name || domain || 'Website';
+    const statusLabel = { healthy: 'Healthy', attention: 'Needs attention', critical: 'Critical' }[site.status] || '';
+    const customer = site.customer?.name ? ` · ${site.customer.name}` : '';
+
+    if (!site.google_analytics_property_id) {
+        if (dom.dashboardWebsiteSubtitle) dom.dashboardWebsiteSubtitle.innerHTML = `${url ? `<a class="website-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(domain)}</a>` : escapeHtml(domain)}${escapeHtml(customer)}`;
+        if (dom.dashboardWebsiteRange) dom.dashboardWebsiteRange.hidden = true;
+        body.innerHTML = '<div class="ichart-empty">Google Analytics isn’t linked to this website yet. Open the website and link it in Settings to see traffic here.</div>';
+        return;
+    }
+
+    if (dom.dashboardWebsiteRange) dom.dashboardWebsiteRange.hidden = false;
+    if (analyticsResult.status === 'rejected') {
+        body.innerHTML = `<div class="ichart-empty">${escapeHtml(getErrorMessage(analyticsResult.reason, 'Traffic could not be loaded.'))}</div>`;
+        return;
+    }
+    const data = analyticsResult.value?.data?.data || {};
+    const synced = data.last_synced_at ? `synced ${formatDate(data.last_synced_at)}` : 'first sync pending';
+    const sample = data.driver && data.driver !== 'google' ? ' · SAMPLE DATA, not live Google Analytics' : '';
+    if (dom.dashboardWebsiteSubtitle) {
+        dom.dashboardWebsiteSubtitle.innerHTML = `${url ? `<a class="website-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(domain)}</a>` : escapeHtml(domain)}${escapeHtml(customer)}${statusLabel ? ` · ${escapeHtml(statusLabel)}` : ''} · ${escapeHtml(data.range?.label || '')}, ${escapeHtml(synced)}${sample ? `<strong class="website-bad">${escapeHtml(sample)}</strong>` : ''}`;
+    }
+    if (data.status === 'unconfigured') {
+        body.innerHTML = '<div class="ichart-empty">Google Analytics isn’t fully set up for this website.</div>';
+        return;
+    }
+    const problem = data.status === 'no_access' || data.status === 'error'
+        ? `<div class="form-hint" style="color:#ef4444">${escapeHtml(data.last_error || 'The last Analytics sync failed. Showing the most recent stored data.')}</div>`
+        : '';
+    body.innerHTML = `${problem}<div class="analytics-tiles"></div><div class="analytics-chart"></div><div class="analytics-breakdowns"></div>`;
+    renderAnalyticsTiles(body.querySelector('.analytics-tiles'), data);
+    renderTrafficChart(body.querySelector('.analytics-chart'), data.series, {
+        metric: picker.metric,
+        onMetricChange: (metric) => { picker.metric = metric; },
+    });
+    renderAnalyticsBreakdowns(body.querySelector('.analytics-breakdowns'), data, { compact: true });
 }
 
 function renderInvoiceRows(container, invoices, emptyMessage) {
@@ -1766,6 +1979,7 @@ function renderInvoiceRows(container, invoices, emptyMessage) {
 async function loadStaffStats() {
     loadTodayActions();
     loadOpportunitySummary();
+    loadDashboardWebsite();
     if (state.role === 'staff') {
         const result = await api.get('/api/tasks/dashboard');
         const data = result?.data ?? {};
@@ -1819,7 +2033,7 @@ async function loadStaffStats() {
         api.get('/api/subscriptions?per_page=1'),
         api.get('/api/invoices?per_page=3'),
         calculateDashboardMetrics(),
-        calculateWeeklyProfit(),
+        calculateWeeklyProfit(state.profitChart.year),
     ]);
 
     const [jobsResult, subscriptionsResult, invoicesResult, metricsResult, weeklyProfitResult] = results;
@@ -3347,30 +3561,55 @@ function analyticsDeltaMarkup(delta) {
     return `<span class="analytics-delta ${direction}">${arrow} ${escapeHtml(pct)}</span>`;
 }
 
-function analyticsSparkline(series, key = 'sessions') {
-    const values = (series || []).map((row) => Math.max(Number(row?.[key] ?? 0), 0));
-    if (values.length < 2) return '<div class="analytics-chart-empty">Not enough data to chart yet.</div>';
-    const width = 900;
-    const height = 200;
-    const pad = { top: 12, right: 12, bottom: 22, left: 12 };
-    const plotW = width - pad.left - pad.right;
-    const plotH = height - pad.top - pad.bottom;
-    const max = Math.max(...values, 1);
-    const bottom = pad.top + plotH;
-    const points = values.map((value, index) => {
-        const x = values.length > 1 ? pad.left + (index * plotW) / (values.length - 1) : pad.left + plotW / 2;
-        const y = bottom - (value / max) * plotH;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
+const TRAFFIC_CHART_METRICS = [
+    ['sessions', 'Sessions'],
+    ['total_users', 'Users'],
+    ['screen_page_views', 'Pageviews'],
+    ['conversions', 'Key events'],
+];
+
+/**
+ * Interactive daily traffic chart with a metric switch and the headline
+ * numbers for the period. Used on the dashboard, the website Analytics tab and
+ * the customer portal, so every traffic graph behaves the same way.
+ */
+function renderTrafficChart(container, series, options = {}) {
+    if (!container) return;
+    const { labels = {}, skip = [], onMetricChange = null } = options;
+    const rows = Array.isArray(series) ? series : [];
+    const metrics = TRAFFIC_CHART_METRICS.filter(([key]) => !skip.includes(key));
+    const metric = metrics.some(([key]) => key === options.metric) ? options.metric : metrics[0][0];
+    const nameOf = (key) => labels[key] || TRAFFIC_CHART_METRICS.find(([name]) => name === key)?.[1] || key;
+    const number = (value) => Number(value || 0).toLocaleString('en-GB');
+    const values = rows.map((row) => Number(row?.[metric] ?? 0));
+    const total = values.reduce((sum, value) => sum + value, 0);
+    const peakIndex = values.reduce((top, value, index) => (value > values[top] ? index : top), 0);
+
+    const buttons = metrics.map(([key]) => `<button type="button" class="${key === metric ? 'active' : ''}" aria-pressed="${key === metric}" data-traffic-metric="${key}">${escapeHtml(nameOf(key))}</button>`).join('');
+    const summary = rows.length
+        ? `<div class="chart-inline-stats"><span>Total <strong>${escapeHtml(number(total))}</strong></span><span>Daily average <strong>${escapeHtml(number(Math.round((total / rows.length) * 10) / 10))}</strong></span><span>Busiest day <strong>${escapeHtml(number(values[peakIndex]))}</strong> on ${escapeHtml(chartDateLabel(rows[peakIndex]?.date))}</span></div>`
+        : '';
+    container.innerHTML = `<div class="traffic-chart-head"><div class="chart-metric-toggle" role="group" aria-label="Choose what the chart shows">${buttons}</div>${summary}</div><div class="traffic-chart-plot"></div>`;
+    container.querySelectorAll('[data-traffic-metric]').forEach((button) => button.addEventListener('click', () => {
+        const key = button.dataset.trafficMetric;
+        if (typeof onMetricChange === 'function') onMetricChange(key);
+        renderTrafficChart(container, rows, { ...options, metric: key });
+    }));
+
+    renderInteractiveChart(container.querySelector('.traffic-chart-plot'), {
+        seriesLabel: nameOf(metric),
+        ariaLabel: `Daily ${nameOf(metric).toLowerCase()}`,
+        height: 220,
+        emptyMessage: 'Not enough data to chart yet.',
+        formatValue: number,
+        formatAxis: compactCount,
+        points: rows.map((row) => ({
+            label: chartDateLabel(row.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }),
+            axisLabel: chartDateLabel(row.date),
+            value: Number(row?.[metric] ?? 0),
+            details: metrics.filter(([key]) => key !== metric).map(([key]) => [nameOf(key), number(row?.[key])]),
+        })),
     });
-    const area = `${pad.left},${bottom} ${points.join(' ')} ${(pad.left + plotW).toFixed(1)},${bottom}`;
-    return `
-        <svg class="analytics-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Daily ${escapeHtml(key.replaceAll('_', ' '))}">
-            <line class="analytics-chart-baseline" x1="${pad.left}" y1="${bottom}" x2="${width - pad.right}" y2="${bottom}"></line>
-            <polygon class="analytics-chart-area" points="${area}"></polygon>
-            <polyline class="analytics-chart-line" points="${points.join(' ')}"></polyline>
-        </svg>
-        <div class="analytics-chart-axis"><span>${escapeHtml(formatDate(series[0]?.date))}</span><span>Peak ${escapeHtml(formatCount(max))}</span><span>${escapeHtml(formatDate(series[series.length - 1]?.date))}</span></div>
-    `;
 }
 
 const ANALYTICS_TILES = [
@@ -3465,7 +3704,10 @@ async function loadWebsiteAnalytics(websiteId) {
                 : `${data.range?.label || ''} · ${data.last_synced_at ? `synced ${formatDate(data.last_synced_at)}` : 'first sync pending'}`);
         setFormStatus(dom.websiteAnalyticsPanelStatus, statusNote, Boolean(driverWarning) || data.status === 'no_access' || data.status === 'error');
         renderAnalyticsTiles(dom.websiteAnalyticsTiles, data);
-        dom.websiteAnalyticsChart.innerHTML = analyticsSparkline(data.series, 'sessions');
+        renderTrafficChart(dom.websiteAnalyticsChart, data.series, {
+            metric: state.analyticsMetric,
+            onMetricChange: (metric) => { state.analyticsMetric = metric; },
+        });
         renderAnalyticsBreakdowns(dom.websiteAnalyticsBreakdowns, data);
     } catch (error) {
         setFormStatus(dom.websiteAnalyticsPanelStatus, getErrorMessage(error, 'Unable to load traffic.'), true);
@@ -3486,7 +3728,7 @@ function renderPortalWebsiteAnalytics(site) {
     const labels = { sessions: 'Visits', total_users: 'Visitors', screen_page_views: 'Page views', conversions: 'Enquiries' };
     const skip = panel.totals?.conversions ? [] : ['conversions'];
     renderAnalyticsTiles(dom.portalWebsiteAnalyticsTiles, panel, { labels, skip });
-    if (dom.portalWebsiteAnalyticsChart) dom.portalWebsiteAnalyticsChart.innerHTML = analyticsSparkline(panel.series, 'sessions');
+    renderTrafficChart(dom.portalWebsiteAnalyticsChart, panel.series, { labels, skip, metric: state.analyticsMetric, onMetricChange: (metric) => { state.analyticsMetric = metric; } });
     renderAnalyticsBreakdowns(
         dom.portalWebsiteAnalyticsBreakdowns,
         { breakdowns: { page_path: panel.top_pages || [], session_default_channel_group: panel.channels || [] } },
@@ -11467,6 +11709,35 @@ if (dom.monthlyFinanceSettingsToggle) {
         setMonthlyFinanceSettingsOpen(isOpen);
     });
 }
+
+dom.dashboardProfitYearPrev?.addEventListener('click', () => {
+    state.profitChart.year -= 1;
+    loadProfitChart();
+});
+dom.dashboardProfitYearNext?.addEventListener('click', () => {
+    state.profitChart.year = Math.min(state.profitChart.year + 1, new Date().getFullYear());
+    loadProfitChart();
+});
+document.querySelectorAll('[data-profit-metric]').forEach((button) => button.addEventListener('click', () => {
+    state.profitChart.metric = button.dataset.profitMetric;
+    if (state.profitChart.payload !== undefined) renderProfitChart();
+    else syncProfitChartControls();
+}));
+dom.dashboardWebsiteChange?.addEventListener('click', () => {
+    setDashboardWebsitePickerOpen(Boolean(dom.dashboardWebsitePicker?.hidden));
+});
+dom.dashboardWebsiteSelect?.addEventListener('change', () => {
+    const value = dom.dashboardWebsiteSelect.value;
+    if (value) saveDashboardWebsite(value);
+});
+dom.dashboardWebsiteOpen?.addEventListener('click', () => {
+    const id = dom.dashboardWebsiteOpen.dataset.dashboardOpenWebsite;
+    if (id) openWebsiteDetail(id, 'dashboard');
+});
+dom.dashboardWebsiteRange?.querySelectorAll('[data-dashboard-website-range]').forEach((button) => button.addEventListener('click', () => {
+    state.dashboardWebsite.range = button.dataset.dashboardWebsiteRange;
+    loadDashboardWebsite();
+}));
 
 if (dom.dashboardSettingsToggle) {
     dom.dashboardSettingsToggle.addEventListener('click', (event) => {
