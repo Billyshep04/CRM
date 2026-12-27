@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\Customer;
 use App\Models\User;
+use App\Models\Website;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -52,6 +54,44 @@ class UserPreferenceTest extends TestCase
             ->assertJsonPath('dashboard_tiles.costs', true)
             ->assertJsonPath('dashboard_tiles.jobs', true);
     }
+
+    public function test_dashboard_website_can_be_chosen_changed_and_cleared(): void
+    {
+        $user = User::factory()->create();
+        $customer = Customer::create(['name' => 'Customer', 'email' => 'dash@example.test', 'billing_address' => '1 Test Road']);
+        $first = Website::create(['customer_id' => $customer->id, 'name' => 'First', 'domain' => 'first.test', 'login_url' => 'https://first.test']);
+        $second = Website::create(['customer_id' => $customer->id, 'name' => 'Second', 'domain' => 'second.test', 'login_url' => 'https://second.test']);
+
+        $this->actingAs($user)->getJson('/api/preferences')
+            ->assertOk()
+            ->assertJsonPath('dashboard_website_id', null);
+
+        $this->actingAs($user)->putJson('/api/preferences', ['dashboard_website_id' => $first->id])
+            ->assertOk()
+            ->assertJsonPath('dashboard_website_id', $first->id);
+
+        // Saving other dashboard settings keeps the chosen website.
+        $this->actingAs($user)->putJson('/api/preferences', ['dashboard_tiles' => ['costs' => false]])->assertOk();
+        $this->actingAs($user)->putJson('/api/preferences', ['monthly_finance_boxes' => ['tax' => false]])->assertOk();
+        $this->actingAs($user)->getJson('/api/preferences')
+            ->assertOk()
+            ->assertJsonPath('dashboard_website_id', $first->id)
+            ->assertJsonPath('dashboard_tiles.costs', false)
+            ->assertJsonPath('monthly_finance_boxes.tax', false);
+
+        $this->actingAs($user)->putJson('/api/preferences', ['dashboard_website_id' => $second->id])
+            ->assertOk()
+            ->assertJsonPath('dashboard_website_id', $second->id)
+            ->assertJsonPath('dashboard_tiles.costs', false);
+
+        $this->actingAs($user)->putJson('/api/preferences', ['dashboard_website_id' => 999999])
+            ->assertStatus(422);
+
+        $this->actingAs($user)->putJson('/api/preferences', ['dashboard_website_id' => null])
+            ->assertOk()
+            ->assertJsonPath('dashboard_website_id', null);
+    }
+
 
     public function test_dashboard_tiles_save_when_the_live_schema_column_is_missing(): void
     {

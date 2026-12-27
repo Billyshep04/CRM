@@ -244,12 +244,53 @@
                         <div class="card dashboard-chart-card">
                             <div class="card-header">
                                 <div>
-                                    <div class="card-title">Weekly profit (2026)</div>
-                                    <div class="card-subtitle" id="dashboard-profit-chart-range">Jan 1, 2026 to Dec 31, 2026</div>
+                                    <div class="card-title" id="dashboard-profit-chart-title">Weekly profit</div>
+                                    <div class="card-subtitle" id="dashboard-profit-chart-range">Hover or tap the chart to see each week</div>
+                                </div>
+                                <div class="card-header-actions chart-controls">
+                                    <div class="chart-metric-toggle" role="group" aria-label="Choose what the chart shows">
+                                        <button type="button" class="active" aria-pressed="true" data-profit-metric="profit">Profit</button>
+                                        <button type="button" aria-pressed="false" data-profit-metric="revenue">Revenue</button>
+                                        <button type="button" aria-pressed="false" data-profit-metric="costs">Costs</button>
+                                    </div>
+                                    <div class="chart-year-nav" role="group" aria-label="Choose year">
+                                        <button type="button" id="dashboard-profit-year-prev" aria-label="Previous year">&lsaquo;</button>
+                                        <span id="dashboard-profit-year-label">{{ now()->year }}</span>
+                                        <button type="button" id="dashboard-profit-year-next" aria-label="Next year">&rsaquo;</button>
+                                    </div>
                                 </div>
                             </div>
+                            <div class="chart-stats" id="dashboard-profit-summary"></div>
                             <div id="dashboard-profit-chart" class="profit-chart">
-                                <div class="profit-chart-empty">Loading weekly profit...</div>
+                                <div class="ichart-empty">Loading weekly profit…</div>
+                            </div>
+                        </div>
+
+                        <div class="card dashboard-chart-card" id="dashboard-website-card">
+                            <div class="card-header">
+                                <div>
+                                    <div class="card-title" id="dashboard-website-title">Website traffic</div>
+                                    <div class="card-subtitle" id="dashboard-website-subtitle">Loading…</div>
+                                </div>
+                                <div class="card-header-actions chart-controls">
+                                    <div class="chart-metric-toggle" id="dashboard-website-range" role="group" aria-label="Choose period" hidden>
+                                        <button type="button" class="active" aria-pressed="true" data-dashboard-website-range="28d">28 days</button>
+                                        <button type="button" aria-pressed="false" data-dashboard-website-range="90d">90 days</button>
+                                        <button type="button" aria-pressed="false" data-dashboard-website-range="month">This month</button>
+                                        <button type="button" aria-pressed="false" data-dashboard-website-range="last_month">Last month</button>
+                                    </div>
+                                    <button class="btn btn-outline btn-small" id="dashboard-website-open" type="button" hidden>Open website</button>
+                                    <button class="btn btn-outline btn-small" id="dashboard-website-change" type="button" aria-expanded="false" aria-controls="dashboard-website-picker">Change website</button>
+                                </div>
+                            </div>
+                            <div class="dashboard-website-picker" id="dashboard-website-picker" hidden>
+                                <label class="field">
+                                    <span>Website to show on the dashboard</span>
+                                    <select id="dashboard-website-select"><option value="">Loading websites…</option></select>
+                                </label>
+                            </div>
+                            <div id="dashboard-website-body">
+                                <div class="ichart-empty">Loading website traffic…</div>
                             </div>
                         </div>
 
