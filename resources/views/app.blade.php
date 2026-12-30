@@ -1702,6 +1702,14 @@
                                 </div>
                             </div>
                             <form id="seo-report-form" class="form-stack" novalidate>
+                                <div class="seo-pull">
+                                    <label class="field">
+                                        <span>Fill in from Google Analytics</span>
+                                        <select id="seo-report-pull-website"><option value="">Loading websites…</option></select>
+                                    </label>
+                                    <button type="button" class="btn btn-primary" id="seo-report-pull">Pull Data</button>
+                                    <div class="form-hint" id="seo-report-pull-status" role="status"></div>
+                                </div>
                                 <div class="seo-report-section">
                                     <div class="seo-report-section-title"><span>1</span>Cover</div>
                                     <div class="form-grid">

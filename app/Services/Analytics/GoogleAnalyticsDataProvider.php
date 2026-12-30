@@ -7,6 +7,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class GoogleAnalyticsDataProvider implements AnalyticsProvider
@@ -33,6 +34,8 @@ class GoogleAnalyticsDataProvider implements AnalyticsProvider
         'eventCount',
         'keyEvents',
     ];
+
+    private const ORGANIC_SEARCH = 'Organic Search';
 
     private ?string $accessProblem = null;
 
@@ -110,6 +113,126 @@ class GoogleAnalyticsDataProvider implements AnalyticsProvider
             keyEvents: $wantKeyEvents ? $this->keyEventsFrom($eventsReport) : [],
             raw: ['batch_one' => $batchOne, 'batch_two' => $batchTwo],
         );
+    }
+
+    public function fetchOrganicSearch(
+        string $propertyId,
+        string $historyStart,
+        string $monthStart,
+        string $monthEnd,
+        string $previousStart,
+        string $previousEnd,
+    ): array {
+        $property = $this->normaliseProperty($propertyId);
+        $landingPages = static fn (string $start, string $end): array => [
+            'dimensions' => [['name' => 'landingPage']],
+            'metrics' => [['name' => 'sessions']],
+            'dateRanges' => [['startDate' => $start, 'endDate' => $end]],
+            'dimensionFilter' => ['filter' => [
+                'fieldName' => 'sessionDefaultChannelGroup',
+                'stringFilter' => ['matchType' => 'EXACT', 'value' => self::ORGANIC_SEARCH],
+            ]],
+            'orderBys' => [['metric' => ['metricName' => 'sessions'], 'desc' => true]],
+            'limit' => 10000,
+        ];
+
+        [$monthsReport, $currentPages, $previousPages] = array_pad($this->runBatch($property, [
+            [
+                'dimensions' => [['name' => 'yearMonth'], ['name' => 'sessionDefaultChannelGroup']],
+                'metrics' => [['name' => 'sessions'], ['name' => 'keyEvents']],
+                'dateRanges' => [['startDate' => $historyStart, 'endDate' => $monthEnd]],
+                'limit' => 10000,
+            ],
+            $landingPages($monthStart, $monthEnd),
+            $landingPages($previousStart, $previousEnd),
+        ]), 3, []);
+
+        $months = [];
+        foreach ($monthsReport['rows'] ?? [] as $row) {
+            $yearMonth = (string) ($row['dimensionValues'][0]['value'] ?? '');
+            if (! preg_match('/^\d{6}$/', $yearMonth)) {
+                continue;
+            }
+            $key = substr($yearMonth, 0, 4).'-'.substr($yearMonth, 4, 2);
+            $sessions = (int) round((float) ($row['metricValues'][0]['value'] ?? 0));
+            $keyEvents = (int) round((float) ($row['metricValues'][1]['value'] ?? 0));
+            $months[$key] ??= ['sessions' => 0, 'key_events' => 0, 'all_sessions' => 0, 'all_key_events' => 0];
+            $months[$key]['all_sessions'] += $sessions;
+            $months[$key]['all_key_events'] += $keyEvents;
+            if (($row['dimensionValues'][1]['value'] ?? '') === self::ORGANIC_SEARCH) {
+                $months[$key]['sessions'] += $sessions;
+                $months[$key]['key_events'] += $keyEvents;
+            }
+        }
+        ksort($months);
+
+        return [
+            'months' => $months,
+            'landing_pages' => ['current' => $this->landingPagesFrom($currentPages), 'previous' => $this->landingPagesFrom($previousPages)],
+            'search_console' => $this->searchConsole($property, [
+                'current' => [$monthStart, $monthEnd],
+                'previous' => [$previousStart, $previousEnd],
+            ]),
+        ];
+    }
+
+    /**
+     * Search Console figures GA4 passes on when the property is linked to Search Console. Asked for
+     * separately because most properties are not linked, and that must not lose the traffic figures.
+     *
+     * @param  array{current: array{0: string, 1: string}, previous: array{0: string, 1: string}}  $ranges
+     * @return array{current: ?array{clicks: int, impressions: int, position: float}, previous: ?array{clicks: int, impressions: int, position: float}}
+     */
+    private function searchConsole(string $property, array $ranges): array
+    {
+        try {
+            $reports = $this->runBatch($property, array_map(static fn (array $range): array => [
+                'metrics' => [
+                    ['name' => 'organicGoogleSearchClicks'],
+                    ['name' => 'organicGoogleSearchImpressions'],
+                    ['name' => 'organicGoogleSearchAveragePosition'],
+                ],
+                'dateRanges' => [['startDate' => $range[0], 'endDate' => $range[1]]],
+            ], array_values($ranges)));
+        } catch (RequestException|ConnectionException $exception) {
+            Log::info('Search Console figures are not available through Google Analytics.', [
+                'property' => $property,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return ['current' => null, 'previous' => null];
+        }
+
+        $figures = static function (array $report): ?array {
+            $values = $report['rows'][0]['metricValues'] ?? [];
+            $impressions = (int) round((float) ($values[1]['value'] ?? 0));
+
+            // No impressions means no link (or nothing recorded), not a real zero worth reporting.
+            return $impressions > 0 ? [
+                'clicks' => (int) round((float) ($values[0]['value'] ?? 0)),
+                'impressions' => $impressions,
+                'position' => round((float) ($values[2]['value'] ?? 0), 1),
+            ] : null;
+        };
+
+        return ['current' => $figures($reports[0] ?? []), 'previous' => $figures($reports[1] ?? [])];
+    }
+
+    /**
+     * @param  array<string, mixed>  $report
+     * @return array<string, int>  Sessions keyed by path, busiest first.
+     */
+    private function landingPagesFrom(array $report): array
+    {
+        $pages = [];
+        foreach ($report['rows'] ?? [] as $row) {
+            $path = trim((string) ($row['dimensionValues'][0]['value'] ?? ''));
+            if (str_starts_with($path, '/')) { // Skips "(not set)" and blanks.
+                $pages[$path] = (int) round((float) ($row['metricValues'][0]['value'] ?? 0));
+            }
+        }
+
+        return $pages;
     }
 
     /**

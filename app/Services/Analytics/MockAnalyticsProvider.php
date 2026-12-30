@@ -78,6 +78,44 @@ class MockAnalyticsProvider implements AnalyticsProvider
         );
     }
 
+    public function fetchOrganicSearch(
+        string $propertyId,
+        string $historyStart,
+        string $monthStart,
+        string $monthEnd,
+        string $previousStart,
+        string $previousEnd,
+    ): array {
+        $months = [];
+        foreach ($this->fetchReport($propertyId, $historyStart, $monthEnd)->series as $day) {
+            $key = substr($day['date'], 0, 7);
+            $months[$key] ??= ['sessions' => 0, 'key_events' => 0, 'all_sessions' => 0, 'all_key_events' => 0];
+            $months[$key]['all_sessions'] += $day['sessions'];
+            $months[$key]['all_key_events'] += $day['conversions'];
+        }
+        foreach ($months as $key => $month) {
+            $months[$key]['sessions'] = (int) round($month['all_sessions'] * 0.42);
+            $months[$key]['key_events'] = (int) round($month['all_key_events'] * 0.42);
+        }
+
+        $period = function (string $start) use ($months): array {
+            $sessions = $months[substr($start, 0, 7)]['sessions'] ?? 0;
+
+            return [
+                array_column($this->breakdown(['/', '/services', '/contact', '/about', '/blog'], $sessions), 'sessions', 'value'),
+                ['clicks' => (int) round($sessions * 0.7), 'impressions' => $sessions * 25, 'position' => 14.2],
+            ];
+        };
+        [$currentPages, $currentSearch] = $period($monthStart);
+        [$previousPages, $previousSearch] = $period($previousStart);
+
+        return [
+            'months' => $months,
+            'landing_pages' => ['current' => $currentPages, 'previous' => $previousPages],
+            'search_console' => ['current' => $currentSearch, 'previous' => $previousSearch],
+        ];
+    }
+
     public function verifyAccess(string $propertyId): bool
     {
         return preg_match('/^\d+$/', trim(str_replace('properties/', '', $propertyId))) === 1;

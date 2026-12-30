@@ -30,6 +30,7 @@ use App\Http\Controllers\PipelineController;
 use App\Http\Controllers\PortalController;
 use App\Http\Controllers\ProposalController;
 use App\Http\Controllers\RevenueOpportunityController;
+use App\Http\Controllers\SeoReportAnalyticsController;
 use App\Http\Controllers\SeoReportController;
 use App\Http\Controllers\SocialReportController;
 use App\Http\Controllers\StatsController;
@@ -114,6 +115,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::patch('proposals/{proposal}/status', [ProposalController::class, 'updateStatus']);
         Route::post('proposals/{proposal}/status', [ProposalController::class, 'updateStatus']);
         Route::post('seo-reports/preview', [SeoReportController::class, 'preview']);
+        Route::get('seo-reports/analytics-websites', [SeoReportAnalyticsController::class, 'websites']);
+        Route::get('seo-reports/analytics-data', [SeoReportAnalyticsController::class, 'show'])->middleware('throttle:30,1');
         Route::apiResource('seo-reports', SeoReportController::class);
         Route::get('seo-reports/{seoReport}/download', [SeoReportController::class, 'download']);
         Route::post('social-reports/preview', [SocialReportController::class, 'preview']);
