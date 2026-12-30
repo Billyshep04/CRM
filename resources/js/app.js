@@ -520,6 +520,9 @@ const dom = {
     seoReportCustomerSelect: document.getElementById('seo-report-customer-select'),
     seoReportCoverFields: document.getElementById('seo-report-cover-fields'),
     seoReportSections: document.getElementById('seo-report-sections'),
+    seoReportPull: document.getElementById('seo-report-pull'),
+    seoReportPullWebsite: document.getElementById('seo-report-pull-website'),
+    seoReportPullStatus: document.getElementById('seo-report-pull-status'),
     seoReportPreview: document.getElementById('seo-report-preview'),
     seoReportCancel: document.getElementById('seo-report-cancel'),
     socialReportsTable: document.getElementById('social-reports-table'),
@@ -8436,12 +8439,14 @@ function openSeoReportEditor(report = null, title = 'New SEO report') {
     fillSeoReportForm(report);
     if (dom.seoReportFormTitle) dom.seoReportFormTitle.textContent = title;
     setFormStatus(dom.seoReportFormStatus, '');
+    resetSeoReportPull();
     dom.seoReportEditor.hidden = false;
     dom.seoReportEditor.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function closeSeoReportEditor() {
     state.editing.seoReport = null;
+    seoReportPull.session += 1;
     if (dom.seoReportEditor) dom.seoReportEditor.hidden = true;
 }
 
@@ -8511,6 +8516,7 @@ async function handleSeoReportCustomerChange() {
     const form = dom.seoReportForm;
     const customerId = Number(dom.seoReportCustomerSelect?.value || 0);
     if (!form || !customerId) return;
+    selectSeoReportPullWebsite();
 
     const customer = state.customerOptions.find((item) => Number(item.id) === customerId);
     const emailInput = form.querySelector('[data-seo-path="contact_email"]');
@@ -8525,6 +8531,120 @@ async function handleSeoReportCustomerChange() {
         if (domain && !domainInput.value) domainInput.value = domain;
     } catch (error) {
         // The domain can still be typed in by hand.
+    }
+}
+
+// "Pull Data" on the SEO report form. `filled` remembers what the last pull typed into each
+// field, so pulling another website or month never leaves the first one's figures behind.
+const seoReportPull = { sites: [], session: 0, filled: new Map() };
+
+const seoReportDomain = (value) => String(value || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+
+async function resetSeoReportPull() {
+    const select = dom.seoReportPullWebsite;
+    seoReportPull.session += 1;
+    const { session } = seoReportPull;
+    seoReportPull.filled.clear();
+    setFormStatus(dom.seoReportPullStatus, '');
+    if (!select) return;
+    dom.seoReportPull.disabled = true;
+    dom.seoReportPull.textContent = 'Pull Data';
+    select.disabled = true;
+    select.innerHTML = '<option value="">Loading websites…</option>';
+    try {
+        const response = await api.get('/api/seo-reports/analytics-websites');
+        if (session !== seoReportPull.session) return;
+        const sites = response?.data?.data ?? [];
+        seoReportPull.sites = sites;
+        select.innerHTML = `<option value="">${sites.length ? 'Choose a website…' : 'No websites are linked to Google Analytics yet'}</option>`
+            + sites.map((site) => `<option value="${site.id}">${escapeHtml(site.name)}${site.domain && site.domain !== site.name ? ` (${escapeHtml(site.domain)})` : ''}</option>`).join('');
+        select.disabled = !sites.length;
+        dom.seoReportPull.disabled = !sites.length;
+        selectSeoReportPullWebsite();
+    } catch (error) {
+        if (session !== seoReportPull.session) return;
+        select.innerHTML = '<option value="">Websites could not be loaded</option>';
+    }
+}
+
+/** Pick the website already on the report, or the customer's only linked website. */
+function selectSeoReportPullWebsite() {
+    if (!dom.seoReportPullWebsite) return;
+    const domain = seoReportDomain(dom.seoReportForm.querySelector('input[name="website_domain"]').value);
+    const customerId = Number(dom.seoReportCustomerSelect?.value || 0);
+    const own = seoReportPull.sites.filter((site) => Number(site.customer_id) === customerId);
+    const match = (domain && own.find((site) => seoReportDomain(site.domain) === domain)) || (own.length === 1 ? own[0] : null);
+    if (match) dom.seoReportPullWebsite.value = String(match.id);
+    else if (customerId) dom.seoReportPullWebsite.value = '';
+}
+
+function applySeoReportPull(data) {
+    const form = dom.seoReportForm;
+    const field = (path) => form.querySelector(`[data-seo-path="${path}"]`);
+    seoReportPull.filled.forEach((value, path) => {
+        const input = field(path);
+        if (input && input.value === value) input.value = '';
+    });
+    seoReportPull.filled.clear();
+
+    // The landing page table is replaced as a whole so old pages never mix with new figures.
+    if (data.landing_pages?.length) {
+        form.querySelectorAll('[data-seo-path^="landing_pages."]').forEach((input) => { input.value = ''; });
+    }
+    form.querySelectorAll('[data-seo-path]').forEach((input) => {
+        const value = getSeoPath(data, input.dataset.seoPath);
+        if (value == null) return;
+        input.value = value;
+        seoReportPull.filled.set(input.dataset.seoPath, input.value);
+    });
+}
+
+async function handleSeoReportPull() {
+    const form = dom.seoReportForm;
+    const site = seoReportPull.sites.find((item) => Number(item.id) === Number(dom.seoReportPullWebsite?.value || 0));
+    const monthInput = form.querySelector('input[name="report_month"]');
+    const month = monthInput.value;
+    if (!site) return setFormStatus(dom.seoReportPullStatus, 'Choose a website to pull the data from.', true);
+    if (!month) return setFormStatus(dom.seoReportPullStatus, 'Choose the report month first.', true);
+
+    const customerSelect = dom.seoReportCustomerSelect;
+    const customerId = Number(customerSelect.value || 0);
+    if (customerId && site.customer_id && Number(site.customer_id) !== customerId
+        && !window.confirm(`${site.name} belongs to a different customer. Switch this report to that customer and pull the data?`)) return;
+
+    const { session } = seoReportPull;
+    const button = dom.seoReportPull;
+    button.disabled = true;
+    button.textContent = 'Pulling…';
+    dom.seoReportPullWebsite.disabled = true;
+    monthInput.disabled = true;
+    setFormStatus(dom.seoReportPullStatus, `Pulling ${formatSeoReportMonth(`${month}-01`)} from Google Analytics…`);
+    try {
+        const response = await api.get(`/api/seo-reports/analytics-data${buildQuery({ website_id: site.id, month })}`);
+        if (session !== seoReportPull.session) return;
+        const result = response.data.data;
+        if (site.customer_id && Number(site.customer_id) !== customerId
+            && [...customerSelect.options].some((option) => option.value === String(site.customer_id))) {
+            const emailInput = form.querySelector('[data-seo-path="contact_email"]');
+            const oldCustomer = state.customerOptions.find((item) => Number(item.id) === customerId);
+            if (oldCustomer?.email && emailInput.value === oldCustomer.email) emailInput.value = '';
+            customerSelect.value = String(site.customer_id);
+        }
+        if (site.domain) form.querySelector('input[name="website_domain"]').value = site.domain;
+        applySeoReportPull(result.fields);
+        handleSeoReportCustomerChange();
+        dom.seoReportPullWebsite.value = String(site.id);
+        setFormStatus(dom.seoReportPullStatus, [`Filled in: ${result.filled.join(', ')}.`, ...result.notes].join(' '));
+    } catch (error) {
+        if (session !== seoReportPull.session) return;
+        setFormStatus(dom.seoReportPullStatus, getErrorMessage(error, 'The data could not be pulled. Please try again.'), true);
+    } finally {
+        monthInput.disabled = false;
+        if (session === seoReportPull.session) {
+            button.disabled = false;
+            button.textContent = 'Pull Data';
+            dom.seoReportPullWebsite.disabled = false;
+        }
     }
 }
 
@@ -11441,6 +11561,10 @@ if (dom.seoReportForm) {
 
 if (dom.seoReportCustomerSelect) {
     dom.seoReportCustomerSelect.addEventListener('change', handleSeoReportCustomerChange);
+}
+
+if (dom.seoReportPull) {
+    dom.seoReportPull.addEventListener('click', handleSeoReportPull);
 }
 
 if (dom.seoReportPreview) {
