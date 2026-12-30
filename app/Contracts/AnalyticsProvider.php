@@ -23,12 +23,12 @@ interface AnalyticsProvider
      * Organic search figures for an SEO report. Dates are inclusive Y-m-d strings.
      *
      * "months" is keyed by Y-m and leaves out months Google returned nothing for. Search Console
-     * figures are null when the property has no Search Console link.
+     * figures are null when Google gave none, with its reason in "problem" if it refused outright.
      *
      * @return array{
      *     months: array<string, array{sessions: int, key_events: int, all_sessions: int, all_key_events: int}>,
      *     landing_pages: array{current: array<string, int>, previous: array<string, int>},
-     *     search_console: array{current: ?array{clicks: int, impressions: int, position: float}, previous: ?array{clicks: int, impressions: int, position: float}}
+     *     search_console: array{current: ?array{clicks: int, impressions: int, position: float}, previous: ?array{clicks: int, impressions: int, position: float}, problem: ?string}
      * }
      */
     public function fetchOrganicSearch(

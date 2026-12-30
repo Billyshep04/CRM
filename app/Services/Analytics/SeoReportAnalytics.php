@@ -93,7 +93,9 @@ class SeoReportAnalytics
         if ($search['current'] !== null) {
             $filled[] = 'search clicks, impressions and average position';
         } else {
-            $notes[] = 'Search clicks, impressions and average position were not available. Link Search Console to this property in Google Analytics to pull them too.';
+            $notes[] = $search['problem'] !== null
+                ? 'Search clicks, impressions and average position could not be pulled. Google said: "'.mb_substr($search['problem'], 0, 300).'"'
+                : 'Google Analytics returned no search clicks, impressions or average position for '.$month->format('F Y').'. Check that Search Console is linked to this property and has data for that month.';
         }
         if ($end->isSameDay($yesterday) && ! $yesterday->isSameDay($month->copy()->endOfMonth())) {
             $notes[] = $month->format('F').' has not finished, so the figures run up to '.$end->format('j F').'.';

@@ -85,7 +85,36 @@ class SeoReportPullDataTest extends TestCase
             ->assertJsonPath('data.fields.metrics.sessions.current', 400)
             ->assertJsonPath('data.fields.metrics.clicks.current', null);
 
-        $this->assertStringContainsString('Link Search Console', implode(' ', $response->json('data.notes')));
+        $this->assertStringContainsString('Google said: "Not linked"', implode(' ', $response->json('data.notes')));
+    }
+
+    public function test_search_console_figures_are_added_up_by_country_when_plain_totals_are_refused(): void
+    {
+        $this->actingAsRole('staff');
+        $this->fakeGoogle(
+            Http::response(['error' => ['message' => 'Incompatible']], 400),
+            Http::response(['reports' => [
+                $this->report([[['United Kingdom'], [30, 900, 10]], [['Ireland'], [2, 100, 20]]]),
+                $this->report([[['United Kingdom'], [20, 500, 12]]]),
+            ]]),
+        );
+
+        $metrics = $this->pull($this->website(), '2026-11')->assertOk()->json('data.fields.metrics');
+
+        $this->assertSame(['current' => 32, 'previous' => 20], $metrics['clicks']);
+        $this->assertSame(['current' => 1000, 'previous' => 500], $metrics['impressions']);
+        $this->assertEquals(['current' => 11, 'previous' => 12], $metrics['avg_position']); // Weighted by impressions.
+        Http::assertSent(fn (HttpRequest $request): bool => ($request['requests'][0]['dimensions'] ?? null) === [['name' => 'country']]);
+    }
+
+    public function test_an_empty_search_console_answer_is_not_reported_as_a_missing_link(): void
+    {
+        $this->actingAsRole('staff');
+        $this->fakeGoogle(Http::response(['reports' => [['rowCount' => 0], ['rowCount' => 0]]]));
+
+        $notes = implode(' ', $this->pull($this->website(), '2026-11')->assertOk()->json('data.notes'));
+
+        $this->assertStringContainsString('returned no search clicks', $notes);
     }
 
     public function test_an_unfinished_month_stops_at_yesterday_and_says_so(): void
@@ -124,7 +153,7 @@ class SeoReportPullDataTest extends TestCase
         return $this->getJson("/api/seo-reports/analytics-data?website_id={$website->id}&month={$month}");
     }
 
-    private function fakeGoogle($searchConsoleResponse): void
+    private function fakeGoogle($searchConsoleResponse, $nextResponse = null): void
     {
         Http::fake(['analyticsdata.googleapis.com/*' => Http::sequence()
             ->push(['reports' => [
@@ -139,7 +168,8 @@ class SeoReportPullDataTest extends TestCase
                 $this->report([[['(not set)'], [500]], [['/'], [220]], [['/new-page'], [90]]]),
                 $this->report([[['/'], [180]]]),
             ]])
-            ->pushResponse($searchConsoleResponse)]);
+            ->pushResponse($searchConsoleResponse)
+            ->whenEmpty($nextResponse ?? $searchConsoleResponse)]);
     }
 
     /** @param  list<array{0: list<string>, 1: list<int|float>}>  $rows */

@@ -112,7 +112,7 @@ class MockAnalyticsProvider implements AnalyticsProvider
         return [
             'months' => $months,
             'landing_pages' => ['current' => $currentPages, 'previous' => $previousPages],
-            'search_console' => ['current' => $currentSearch, 'previous' => $previousSearch],
+            'search_console' => ['current' => $currentSearch, 'previous' => $previousSearch, 'problem' => null],
         ];
     }
 
