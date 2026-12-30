@@ -178,44 +178,78 @@ class GoogleAnalyticsDataProvider implements AnalyticsProvider
 
     /**
      * Search Console figures GA4 passes on when the property is linked to Search Console. Asked for
-     * separately because most properties are not linked, and that must not lose the traffic figures.
+     * separately so that a refusal never loses the traffic figures.
+     *
+     * Google doesn't document which breakdowns these metrics need, so when plain totals give nothing
+     * this asks by country, then by landing page (the breakdowns GA4's own Search Console reports
+     * use), and adds the rows up. "problem" is Google's reason when every attempt was refused.
      *
      * @param  array{current: array{0: string, 1: string}, previous: array{0: string, 1: string}}  $ranges
-     * @return array{current: ?array{clicks: int, impressions: int, position: float}, previous: ?array{clicks: int, impressions: int, position: float}}
+     * @return array{current: ?array{clicks: int, impressions: int, position: float}, previous: ?array{clicks: int, impressions: int, position: float}, problem: ?string}
      */
     private function searchConsole(string $property, array $ranges): array
     {
-        try {
-            $reports = $this->runBatch($property, array_map(static fn (array $range): array => [
-                'metrics' => [
-                    ['name' => 'organicGoogleSearchClicks'],
-                    ['name' => 'organicGoogleSearchImpressions'],
-                    ['name' => 'organicGoogleSearchAveragePosition'],
-                ],
-                'dateRanges' => [['startDate' => $range[0], 'endDate' => $range[1]]],
-            ], array_values($ranges)));
-        } catch (RequestException|ConnectionException $exception) {
-            Log::info('Search Console figures are not available through Google Analytics.', [
-                'property' => $property,
-                'exception' => $exception->getMessage(),
-            ]);
+        $problem = null;
+        $answered = false;
 
-            return ['current' => null, 'previous' => null];
+        foreach ([null, 'country', 'landingPagePlusQueryString'] as $dimension) {
+            try {
+                $reports = $this->runBatch($property, array_map(static fn (array $range): array => [
+                    ...($dimension !== null ? ['dimensions' => [['name' => $dimension]]] : []),
+                    'metrics' => [
+                        ['name' => 'organicGoogleSearchClicks'],
+                        ['name' => 'organicGoogleSearchImpressions'],
+                        ['name' => 'organicGoogleSearchAveragePosition'],
+                    ],
+                    'dateRanges' => [['startDate' => $range[0], 'endDate' => $range[1]]],
+                    'limit' => 100000,
+                ], array_values($ranges)));
+            } catch (RequestException|ConnectionException $exception) {
+                $google = $exception instanceof RequestException ? trim((string) $exception->response->json('error.message')) : '';
+                $problem = $google !== '' ? $google : 'Google Analytics did not respond.';
+                Log::warning('Google Analytics refused the Search Console figures.', [
+                    'property' => $property,
+                    'dimension' => $dimension,
+                    'exception' => $exception->getMessage(),
+                ]);
+                if ($exception instanceof ConnectionException) {
+                    break;
+                }
+
+                continue;
+            }
+
+            $answered = true;
+            $current = $this->searchConsoleTotals($reports[0] ?? []);
+            $previous = $this->searchConsoleTotals($reports[1] ?? []);
+            if ($current !== null || $previous !== null) {
+                return ['current' => $current, 'previous' => $previous, 'problem' => null];
+            }
         }
 
-        $figures = static function (array $report): ?array {
-            $values = $report['rows'][0]['metricValues'] ?? [];
-            $impressions = (int) round((float) ($values[1]['value'] ?? 0));
+        return ['current' => null, 'previous' => null, 'problem' => $answered ? null : $problem];
+    }
 
-            // No impressions means no link (or nothing recorded), not a real zero worth reporting.
-            return $impressions > 0 ? [
-                'clicks' => (int) round((float) ($values[0]['value'] ?? 0)),
-                'impressions' => $impressions,
-                'position' => round((float) ($values[2]['value'] ?? 0), 1),
-            ] : null;
-        };
+    /**
+     * @param  array<string, mixed>  $report
+     * @return ?array{clicks: int, impressions: int, position: float}  Null when there were no impressions to report.
+     */
+    private function searchConsoleTotals(array $report): ?array
+    {
+        $clicks = $impressions = $weightedPosition = 0.0;
+        foreach ($report['rows'] ?? [] as $row) {
+            $rowImpressions = (float) ($row['metricValues'][1]['value'] ?? 0);
+            $clicks += (float) ($row['metricValues'][0]['value'] ?? 0);
+            $impressions += $rowImpressions;
+            // Average position only combines correctly when weighted by impressions.
+            $weightedPosition += (float) ($row['metricValues'][2]['value'] ?? 0) * $rowImpressions;
+        }
 
-        return ['current' => $figures($reports[0] ?? []), 'previous' => $figures($reports[1] ?? [])];
+        return $impressions > 0 ? [
+            'clicks' => (int) round($clicks),
+            'impressions' => (int) round($impressions),
+            'position' => round($weightedPosition / $impressions, 1),
+        ] : null;
     }
 
     /**
